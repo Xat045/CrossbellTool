@@ -390,6 +390,9 @@ pub fn decompile(o: &Options, sink: &dyn Sink) -> Summary {
 	for k in &kinds {
 		sink.log(&lformat!("  {}: {} файлов", "  {}: {} files", k.label(), counts(*k)));
 	}
+	// the same table is in both text and text_us — log it once
+	unsupported.sort();
+	unsupported.dedup();
 	if !unsupported.is_empty() {
 		sink.log(&lformat!("  таблицы без поддержки (в проект как есть): {}", "  unsupported tables (copied to the project as is): {}", unsupported.join(", ")));
 	}
