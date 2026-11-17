@@ -152,19 +152,26 @@ impl<'a> Disc<'a> {
 
 		let mut segs: Vec<(usize, usize, bool)> = Vec::new();
 		let mut pos = 0usize;
-		for (&o, &k) in &items {
+		let keys: Vec<usize> = items.keys().copied().collect();
+		for (i, (&o, &k)) in items.iter().enumerate() {
 			if o < pos {
 				return Err(lformat!("элементы перекрываются по адресу 0x{o:X}", "elements overlap at address 0x{o:X}"));
 			}
 			if o > pos {
 				segs.push((pos, o, false));
 			}
-			let end = match k {
-				Kind::Str => o + d[o..].iter().position(|&b| b == 0).unwrap() + 1,
-				Kind::Data(n) => o + n,
+			let next = keys.get(i + 1).copied().unwrap_or(d.len());
+			let (end, is_str) = match k {
+				Kind::Str => {
+					let end = o + d[o..].iter().position(|&b| b == 0).unwrap() + 1;
+					// A string with no zero byte before the next element (a typo in the game file:
+					// in the Japanese t_quest of Zero, "★途中経過08１行目" ends with 0x01) is kept as bytes
+					if end > next { (next, false) } else { (end, true) }
+				}
+				Kind::Data(n) => (o + n, false),
 				Kind::Open => unreachable!(),
 			};
-			segs.push((o, end, k == Kind::Str));
+			segs.push((o, end, is_str));
 			pos = end;
 		}
 		if pos < d.len() {
