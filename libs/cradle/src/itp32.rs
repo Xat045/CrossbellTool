@@ -217,6 +217,56 @@ pub fn read(data: &[u8]) -> Result<Itp32, Error> {
 	})
 }
 
+/// Uncompressed ITP32 variant: in IHDR, after version 3, 5 and swizzle come 5, 2 (BC7 has 6, 3). Pixels are BGRA,
+/// 4 bytes per pixel, compressed with FALCOM3 (bzip, ed7 framing; several frames, up to 0x3FFF0 bytes each).
+/// Found in Zero and Azure: extra020–023 (the "SLOT" machine), th_load. Returns `None` for a regular BC7 ITP.
+/// Result: width, height, number of mip levels besides the main one, RGBA of the main level.
+pub fn read_bgra(data: &[u8]) -> Result<Option<(usize, usize, usize, Vec<u8>)>, Error> {
+	let u16at = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+	if !data.starts_with(b"ITP\xFF") || data.get(4..8) != Some(b"IHDR") || u16at(34) != Some(5) || u16at(36) != Some(2) {
+		return Ok(None);
+	}
+	let mut f = Reader::new(data);
+	f.check(b"ITP\xFF")?;
+	let (mut width, mut height, mut n_mips) = (0, 0, 0);
+	loop {
+		let fourcc = f.array::<4>()?;
+		let size = f.u32()?;
+		let mut f = Reader::new(f.slice(size as usize)?);
+		match &fourcc {
+			b"IHDR" => {
+				f.check_u32(32)?;
+				width = f.u32()? as usize;
+				height = f.u32()? as usize;
+				f.check_u32(data.len() as u32)?;
+				f.check_u16(3)?; // major
+				f.check_u16(5)?; // minor
+			}
+			b"IMIP" => {
+				f.check_u32(12)?;
+				f.u16()?;
+				n_mips = f.u16()? as usize;
+			}
+			b"IDAT" => {
+				f.check_u32(8)?;
+				f.check_u16(0)?;
+				f.check_u16(0)?; // only the main level is needed, it comes first
+				let mut px = Vec::with_capacity(width * height * 4);
+				while !f.is_empty() {
+					px.extend(bzip::decompress_ed7(&mut f)?);
+				}
+				ensure!(px.len() == width * height * 4, "itp32 (BGRA): {} bytes instead of {}", px.len(), width * height * 4);
+				for p in px.chunks_exact_mut(4) {
+					p.swap(0, 2);
+				}
+				return Ok(Some((width, height, n_mips, px)));
+			}
+			b"IEND" => bail!("itp32 (BGRA): no IDAT data"),
+			_ => {}
+		}
+	}
+}
+
 pub fn write(itp: &Itp32) -> Result<Vec<u8>, Error> {
 	let mut f = Writer::new();
 	let len = Label::new();
