@@ -147,6 +147,11 @@ fn file_name(p: &Path) -> String {
 	p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// Monster file battle/dat/msNNNNN.dat (lower-case name): unpacked as a table (crafts, name, description).
+fn is_monster(lname: &str) -> bool {
+	lname.len() == 11 && lname.starts_with("ms") && lname.ends_with(".dat") && lname[2..7].bytes().all(|c| c.is_ascii_digit())
+}
+
 fn stem_of(name: &str) -> String {
 	name.split('.').next().unwrap_or(name).to_string()
 }
@@ -351,7 +356,7 @@ pub fn decompile(o: &Options, sink: &dyn Sink) -> Summary {
 		let stem = stem_of(&name);
 		let kind = if lname.ends_with(".bin") && is_in_scena_dir(rel, &o.game_dir) {
 			Kind::Scena
-		} else if lname.ends_with("._dt") || lname.ends_with(".dt2") {
+		} else if lname.ends_with("._dt") || lname.ends_with(".dt2") || is_monster(&lname) {
 			Kind::Table
 		} else if lname.ends_with(".itp") {
 			Kind::Texture
@@ -606,6 +611,7 @@ pub fn compile(o: &Options, sink: &dyn Sink) -> Summary {
 		let ext = match kind {
 			Kind::Scena => "bin",
 			Kind::Table if stem.to_lowercase().starts_with("monsnote") => "dt2",
+			Kind::Table if is_monster(&format!("{}.dat", stem.to_lowercase())) => "dat",
 			Kind::Table => "_dt",
 			Kind::Texture => "itp",
 			Kind::Other | Kind::Sprite => continue,
