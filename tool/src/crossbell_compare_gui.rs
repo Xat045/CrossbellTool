@@ -980,6 +980,9 @@ impl App {
 			let mut job = egui::text::LayoutJob::default();
 			if self.dict_path.as_os_str().is_empty() {
 				job.append(tr("не выбран", "not chosen"), 0.0, egui::TextFormat { font_id: font.clone(), color: p.muted, ..Default::default() });
+			} else if !self.dict_path.is_file() {
+				// the file was renamed, moved or deleted — not a "dictionary error"
+				job.append(tr("файл не найден", "file not found"), 0.0, egui::TextFormat { font_id: font.clone(), color: p.warn, ..Default::default() });
 			} else if self.dict_err.is_some() {
 				job.append(tr("ошибка в словаре", "dictionary error"), 0.0, egui::TextFormat { font_id: font.clone(), color: p.warn, ..Default::default() });
 			} else {
@@ -1350,7 +1353,8 @@ impl App {
 		let n = self.rows.len();
 		if self.data.is_none() || n == 0 {
 			for k in 1..=2 {
-				ui.painter().line_segment([Pos2::new(xs[k], inner.min.y), Pos2::new(xs[k], inner.max.y)], Stroke::new(1.0, p.text.gamma_multiply(0.2)));
+				// empty table: dividers only in the header, so the centered hint is not crossed out
+				ui.painter().line_segment([Pos2::new(xs[k], inner.min.y), Pos2::new(xs[k], hy)], Stroke::new(1.0, p.text.gamma_multiply(0.2)));
 			}
 			let msg = if self.loading.is_some() && self.search_pending {
 				tr("Идёт загрузка — поиск выполнится, когда файлы загрузятся", "Loading: the search will run once the files are loaded")
