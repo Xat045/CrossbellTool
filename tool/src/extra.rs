@@ -46,6 +46,7 @@ fn open(text: &str) -> Option<(String, String)> {
 
 const SEAL: u64 = 0x4FA2_8059_E0CE_52FE;
 
+#[allow(dead_code)] // вызов init() в main сейчас отключён
 fn seal() -> u64 {
 	// black_box: иначе компилятор посчитает всё при сборке и проверка исчезнет из exe
 	let data: &[(u64, &[u8])] = std::hint::black_box(&DATA);
@@ -58,6 +59,7 @@ fn seal() -> u64 {
 }
 
 /// Вызывать первой строкой main: без этих данных программа не запускается.
+#[allow(dead_code)]
 pub fn init() {
 	if std::hint::black_box(DATA).len() != 2 || seal() != std::hint::black_box(SEAL) {
 		std::process::exit(0x5E);
