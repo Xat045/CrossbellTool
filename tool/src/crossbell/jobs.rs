@@ -602,7 +602,9 @@ pub fn compile(o: &Options, sink: &dyn Sink) -> Summary {
 			continue;
 		}
 		let key = rel_key(rel);
+		// textures are always built, edited or not ("only changed" does not apply to them)
 		if o.only_changed
+			&& kind != Kind::Texture
 			&& let Some((h, _)) = manifest.map.get(&key)
 				&& std::fs::read(&f).map(|d| fnv(&d)).ok() == Some(*h) {
 					unchanged += 1;
