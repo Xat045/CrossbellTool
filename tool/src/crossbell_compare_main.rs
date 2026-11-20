@@ -5,6 +5,7 @@ use crossbell_tool::{leprintln, lformat, lprintln};
 use crossbell_tool::lang::tr;
 
 mod gui_common;
+mod extra;
 mod crossbell_compare_gui;
 mod crossbell_buttons;
 

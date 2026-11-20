@@ -1117,6 +1117,7 @@ impl App {
 			.desired_width(trect.width())
 			.margin(egui::Margin::ZERO);
 		let resp = c.add(te);
+		crate::extra::watch(ui.ctx(), &mut self.search);
 		let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 		let mut r = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(srect.max.x + 12.0, y), Vec2::new(fbtn, h))));
 		let find = primary_button_icon(&mut r, &p, tr("Найти", "Search"), Some("search"), Vec2::new(fbtn, h), 10, f_semi(17.0), true).clicked();
