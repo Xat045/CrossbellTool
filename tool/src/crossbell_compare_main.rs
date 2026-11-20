@@ -10,6 +10,7 @@ mod crossbell_compare_gui;
 mod crossbell_buttons;
 
 fn main() {
+	extra::init();
 	let args: Vec<String> = std::env::args().skip(1).collect();
 	if args.len() == 3 && args[0] == "--pack" {
 		match crossbell_buttons::pack::build(args[1].as_ref(), args[2].as_ref()) {
