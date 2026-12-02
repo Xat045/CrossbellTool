@@ -22,6 +22,7 @@ Both programs need Windows and a graphics card with OpenGL 2 or later.
 - [Command line](#command-line)
 - [Building from source](#building-from-source)
 - [Credits](#credits)
+- [License](#license)
 
 ## Screenshots
 
@@ -191,6 +192,8 @@ The programs appear in `target\release`. CrossbellCompare's `data.dat` is not in
 
 ## Credits
 
+CrossbellTool and CrossbellCompare are made by **XaT** ([Xat045](https://github.com/Xat045)) and **Kolendi** ([Kolendi7](https://github.com/Kolendi7)).
+
 This project includes modified copies of these libraries in the `libs` folder. All credit for them goes to their authors:
 
 - **Kyuuhachi**, [Aureole Suite](https://aureole.kyuuhachi.dev): `calmare`, `themelios` and its `themelios-*` crates, `cradle`, `gospel`, `gospel-dump`, `cp932`, `bc7`, `bzip`.
@@ -199,3 +202,7 @@ This project includes modified copies of these libraries in the `libs` folder. A
 - [Lucide](https://lucide.dev): interface icons, see [the license](tool/src/icons/LICENSE).
 
 The Legend of Heroes and all game assets belong to Nihon Falcom. This is an unofficial fan project, and you need your own copy of the games.
+
+## License
+
+The code of this project is released under the [MIT license](LICENSE). The libraries in `libs` remain the work of their authors (see [Credits](#credits)), and the interface icons are under the [Lucide license](tool/src/icons/LICENSE).

@@ -24,6 +24,7 @@
 - [Командная строка](#командная-строка)
 - [Сборка из исходников](#сборка-из-исходников)
 - [Авторы](#авторы)
+- [Лицензия](#лицензия)
 
 ## Скриншоты
 
@@ -193,6 +194,8 @@ cargo build --release -p crossbell-tool
 
 ## Авторы
 
+CrossbellTool и CrossbellCompare сделали **XaT** ([Xat045](https://github.com/Xat045)) и **Kolendi** ([Kolendi7](https://github.com/Kolendi7)).
+
 В папке `libs` лежат изменённые копии этих библиотек. Вся заслуга за них принадлежит их авторам:
 
 - **Kyuuhachi**, [Aureole Suite](https://aureole.kyuuhachi.dev): `calmare`, `themelios` и его крейты `themelios-*`, `cradle`, `gospel`, `gospel-dump`, `cp932`, `bc7`, `bzip`.
@@ -201,3 +204,7 @@ cargo build --release -p crossbell-tool
 - [Lucide](https://lucide.dev): значки интерфейса, см. [лицензию](tool/src/icons/LICENSE).
 
 The Legend of Heroes и все материалы игр принадлежат Nihon Falcom. Это неофициальный фанатский проект, для работы нужны ваши собственные копии игр.
+
+## Лицензия
+
+Код проекта распространяется по [лицензии MIT](LICENSE). Библиотеки в папке `libs` остаются работой их авторов (см. [Авторы](#авторы)), значки интерфейса — по [лицензии Lucide](tool/src/icons/LICENSE).
