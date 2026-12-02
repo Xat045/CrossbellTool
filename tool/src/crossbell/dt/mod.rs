@@ -1,3 +1,7 @@
+//! ._dt tables of Trails from Zero / Trails to Azure: the general model (model), the layouts of specific tables (formats), Excel (xlsx).
+//!
+//! Таблицы ._dt Trails from Zero / Trails to Azure: общая модель (model), разметка конкретных таблиц (formats), Excel (xlsx).
+
 #[allow(unused_imports)]
 use crate::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -14,6 +18,9 @@ pub fn is_supported(stem: &str) -> bool {
 	formats::find(stem).is_some()
 }
 
+/// ._dt -> text. Includes a check: the text is built back and compared with the source.
+///
+/// ._dt -> текст. Внутри делается проверка: текст собирается обратно и сравнивается с исходником.
 pub fn decompile(data: &[u8], stem: &str, file_name: &str) -> Result<(String, usize), String> {
 	let fmt = formats::find(stem).ok_or_else(|| tr("формат этой таблицы пока не поддерживается", "this table's format is not supported yet").to_string())?;
 	let mut d = Disc::new(data);
@@ -45,6 +52,9 @@ pub fn looks_like_table_text(src: &str) -> bool {
 	src.trim_start_matches('\u{FEFF}').starts_with(MAGIC)
 }
 
+/// ._dt -> Excel workbook. Checks that the workbook builds back into the same file.
+///
+/// ._dt -> книга Excel. Проверяет, что книга собирается обратно в тот же файл.
 pub fn decompile_xlsx(data: &[u8], stem: &str, file_name: &str) -> Result<(Vec<u8>, usize), String> {
 	let fmt = formats::find(stem).ok_or_else(|| tr("формат этой таблицы пока не поддерживается", "this table's format is not supported yet").to_string())?;
 	let mut d = Disc::new(data);
@@ -64,6 +74,15 @@ pub fn compile_xlsx(book: &[u8]) -> Result<Vec<u8>, String> {
 	doc.build()
 }
 
+/// Excel workbook -> ._dt with protection against accidental edits of service data: service names (file and model
+/// names, without spaces or Russian letters) are taken from the original `orig`. Numbers and other data are not touched,
+/// as they may be changed on purpose. Ok: (the file, what was restored from the original). If the original can't be read
+/// or is laid out differently, the workbook is built as it is.
+///
+/// Книга Excel -> ._dt с защитой от случайной правки служебного: служебные имена
+/// (имена файлов, моделей — без пробелов и русских букв) берутся из оригинала `orig`. Числа и другие
+/// данные не трогаются — их могут менять намеренно.
+/// Ok: (файл, что возвращено как в оригинале). Если оригинал не читается или устроен иначе — сборка как есть.
 pub fn compile_xlsx_checked(book: &[u8], orig: &[u8], stem: &str) -> Result<(Vec<u8>, Vec<String>), String> {
 	use model::Item;
 	let text = xlsx::to_table_text(book)?;
@@ -95,6 +114,12 @@ pub fn compile_xlsx_checked(book: &[u8], orig: &[u8], stem: &str) -> Result<(Vec
 	Ok((doc.build()?, fixed))
 }
 
+/// Table strings: (ID "sN", matching key, text). The key is which data block and which field in it points to the
+/// string ("d12.3"), so the strings of the original and translated tables match even if the translator moved them around.
+///
+/// Строки таблицы: (ID «sN», ключ для сверки, текст).
+/// Ключ — какой блок данных и какое поле в нём указывает на строку («d12.3»): так строки
+/// английской и русской таблицы совпадают, даже если переводчик переложил строки в файле иначе.
 fn keyed(doc: &Doc) -> Vec<(String, String, String)> {
 	use model::{Item, Tok};
 	let mut refkey: Vec<Option<String>> = vec![None; doc.items.len()];
@@ -126,6 +151,9 @@ fn keyed(doc: &Doc) -> Vec<(String, String, String)> {
 	out
 }
 
+/// Strings of a ._dt table.
+///
+/// Строки таблицы ._dt.
 pub fn texts(data: &[u8], stem: &str) -> Result<Vec<(String, String, String)>, String> {
 	let fmt = formats::find(stem).ok_or_else(|| tr("формат этой таблицы пока не поддерживается", "this table's format is not supported yet").to_string())?;
 	let mut d = Disc::new(data);
@@ -134,6 +162,9 @@ pub fn texts(data: &[u8], stem: &str) -> Result<Vec<(String, String, String)>, S
 	Ok(keyed(&doc))
 }
 
+/// Strings of an Excel workbook made by CrossbellTool.
+///
+/// Строки книги Excel, сделанной CrossbellTool.
 pub fn texts_xlsx(book: &[u8]) -> Result<Vec<(String, String, String)>, String> {
 	let text = xlsx::to_table_text(book)?;
 	let doc = Doc::from_text(&text)?;

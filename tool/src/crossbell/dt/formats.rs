@@ -1,3 +1,9 @@
+//! Structure of specific tables: where the pointers and strings are.
+//! Checked on the files of Trails from Zero / Trails to Azure (PC, NISA).
+//!
+//! Описания структуры конкретных таблиц: где лежат указатели и строки.
+//! Проверено на файлах Trails from Zero / Trails to Azure (PC, NISA).
+
 #[allow(unused_imports)]
 use crate::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -11,6 +17,9 @@ pub struct Format {
 	pub rule: Rule,
 }
 
+/// Picks the format by file name (without extension, lowercase).
+///
+/// Подбор формата по имени файла (без расширения, в нижнем регистре).
 pub fn find(stem: &str) -> Option<Format> {
 	let s = stem.to_ascii_lowercase();
 	let f: (&'static str, Rule) = match s.as_str() {
@@ -39,10 +48,18 @@ pub fn find(stem: &str) -> Option<Format> {
 	Some(Format { name: f.0, rule: f.1 })
 }
 
+/// Length of the range a..b. In a damaged or unknown file the pointers may be out of order; then it is a parse error,
+/// not an overflow.
+///
+/// Длина отрезка a..b. В повреждённом или незнакомом файле указатели могут идти не по порядку —
+/// тогда ошибка разбора, а не переполнение (раньше в Сверке это обрывало загрузку всех файлов).
 fn span(a: usize, b: usize) -> Res<usize> {
 	b.checked_sub(a).ok_or_else(|| lformat!("неожиданный порядок разделов (0x{a:X} > 0x{b:X})", "unexpected section order (0x{a:X} > 0x{b:X})"))
 }
 
+/// Table of 16-bit pointers to strings at the start of the file.
+///
+/// Таблица 16-битных указателей на строки в начале файла.
 fn str_table(d: &mut Disc) -> Res<()> {
 	for t in d.ptr_table(0, usize::MAX)? {
 		d.string(t)?;
@@ -50,6 +67,11 @@ fn str_table(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// b_story: a table of pointers to titles and texts. The first target may be a service list like "02·06·11·16·"
+/// without a terminating zero: that is data, and the text starts right after it.
+///
+/// b_story: таблица указателей на заголовки и тексты. Первая цель может быть служебным списком
+/// вроде «02·06·11·16·» без завершающего нуля: это данные, а текст начинается сразу за ним.
 fn story(d: &mut Disc) -> Res<()> {
 	let mut ts = d.ptr_table(0, usize::MAX)?;
 	ts.sort();
@@ -66,6 +88,9 @@ fn story(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// monsnote.dt2: records "tag, size, data" with the monster's name and description at the end of the data; the FFFFFFFF tag ends the file.
+///
+/// monsnote.dt2: записи «метка, размер, данные», в конце данных — имя и описание монстра; завершает файл метка FFFFFFFF.
 fn monsnote(d: &mut Disc) -> Res<()> {
 	let texty = |b: &[u8]| !b.is_empty() && b.iter().all(|&c| c >= 0x20 || c == b'\n');
 	let mut o = 0;
@@ -144,6 +169,9 @@ fn monster(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_mstqrt (Azure): 110 records of 20 bytes, followed by a table of pointers to strings.
+///
+/// t_mstqrt (Azure): 110 записей по 20 байт, дальше таблица указателей на строки.
 fn mstqrt(d: &mut Disc) -> Res<()> {
 	d.data(0, 110 * 20)?;
 	for t in d.ptr_table(110 * 20, usize::MAX)? {
@@ -152,6 +180,9 @@ fn mstqrt(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_town: table A (its first element points to table B), then the strings.
+///
+/// t_town: таблица A (первый элемент указывает на таблицу B), дальше строки.
 fn town(d: &mut Disc) -> Res<()> {
 	let n = d.u16(0)? / 2;
 	d.data(0, n * 2)?;
@@ -169,6 +200,9 @@ fn town(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_name / t_dbmon: 20-byte records, the name by the pointer at +2, ending with id 999.
+///
+/// t_name / t_dbmon: записи по 20 байт, имя по указателю +2, конец — id 999.
 fn name(d: &mut Disc) -> Res<()> {
 	let mut o = 0;
 	loop {
@@ -182,6 +216,9 @@ fn name(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_ittxt / t_ittxt2: table of categories -> tables of records -> record (4 bytes, name, description).
+///
+/// t_ittxt / t_ittxt2: таблица категорий -> таблицы записей -> запись(4 байта, имя, описание).
 fn ittxt(d: &mut Disc) -> Res<()> {
 	let n = d.u16(0)? / 2;
 	d.data(0, n * 2)?;
@@ -215,6 +252,9 @@ fn ittxt(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_quest: 28-byte records with 32-bit pointers to strings and a list of steps.
+///
+/// t_quest: записи по 28 байт с 32-битными указателями на строки и список шагов.
 fn quest(d: &mut Disc) -> Res<()> {
 	let mut o = 0;
 	let mut end = usize::MAX;
@@ -264,6 +304,9 @@ fn split_records(d: &mut Disc, targets: &[usize], end: usize) -> Res<()> {
 	Ok(())
 }
 
+/// t_fish (Azure): 6 sections.
+///
+/// t_fish (Azure): 6 разделов.
 fn fish(d: &mut Disc) -> Res<()> {
 	let mut s = Vec::new();
 	for i in 0..6 {
@@ -286,6 +329,9 @@ fn fish(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// Fixed-size records with pointers to strings; they go up to the first string.
+///
+/// Записи фиксированного размера с указателями на строки; идут до первой строки.
 fn fixed_records(d: &mut Disc, size: usize, ptrs: &[usize]) -> Res<()> {
 	let mut o = 0;
 	let mut end = usize::MAX;
@@ -303,6 +349,9 @@ fn fixed_records(d: &mut Disc, size: usize, ptrs: &[usize]) -> Res<()> {
 fn record(d: &mut Disc) -> Res<()> { fixed_records(d, 12, &[8, 10]) }
 fn exmov(d: &mut Disc) -> Res<()> { fixed_records(d, 8, &[0, 2]) }
 
+/// t_exvis / t_exchr: 16-byte records, the last one 12 bytes (8 zeros + 2 pointers).
+///
+/// t_exvis / t_exchr: записи по 16 байт, последняя — 12 байт (8 нулей + 2 указателя).
 fn extra16(d: &mut Disc) -> Res<()> {
 	let mut o = 0;
 	loop {
@@ -320,6 +369,11 @@ fn extra16(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_magic: a table of pointers to records (the name and the description are the last two fields of a record).
+/// Azure: 28-byte records, Zero: 32 bytes; with short 4-byte blocks between them.
+///
+/// t_magic: таблица указателей на записи (имя и описание — два последних поля записи).
+/// Azure: записи по 28 байт, Zero: по 32 байта; между ними короткие блоки по 4 байта.
 fn magic(d: &mut Disc) -> Res<()> {
 	let ts = d.ptr_table(0, usize::MAX)?;
 	let mut u = ts.clone();
@@ -359,6 +413,9 @@ fn magic(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// Tries the Azure layout first and the Zero one if it doesn't fit (files with the same name are built differently).
+///
+/// Сначала разметка Azure, если не подошла — разметка Zero (файлы с одним именем устроены по-разному).
 fn either(d: &mut Disc, a: Rule, b: Rule) -> Res<()> {
 	let mut first = Disc::new(d.d);
 	match a(&mut first).and_then(|_| first.clone().finish().map(|_| ())) {
@@ -389,6 +446,9 @@ fn cook_any(d: &mut Disc) -> Res<()> {
 	either(d, cook, cook_zero)
 }
 
+/// t_fish (Zero): a header of 3 pointers; 60-byte records (description at +2), two data blocks, strings.
+///
+/// t_fish (Zero): заголовок из 3 указателей; записи по 60 байт (описание +2), два блока данных, строки.
 fn fish_zero(d: &mut Disc) -> Res<()> {
 	let s0 = d.p16(0)?;
 	let s1 = d.p16(2)?;
@@ -416,6 +476,9 @@ fn fish_zero(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_exvis (Zero): 12-byte records (strings at +8, +10), the last one is 6 zero bytes and two strings.
+///
+/// t_exvis (Zero): записи по 12 байт (строки +8, +10), последняя — 6 нулевых байт и две строки.
 fn extra12(d: &mut Disc) -> Res<()> {
 	let mut o = 0;
 	loop {
@@ -433,6 +496,9 @@ fn extra12(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_cook (Zero): a header [start of records = 4, data block]; 48-byte records (description at +44).
+///
+/// t_cook (Zero): заголовок [начало записей = 4, блок данных]; записи по 48 байт (описание +44).
 fn cook_zero(d: &mut Disc) -> Res<()> {
 	let s0 = d.p16(0)?;
 	let s1 = d.p16(2)?;
@@ -460,6 +526,9 @@ fn cook_zero(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_cook: 3 sections; the first has 60-byte records with the description by the pointer at +58.
+///
+/// t_cook: 3 раздела, в первом записи по 60 байт с описанием по указателю +58.
 fn cook(d: &mut Disc) -> Res<()> {
 	let mut s = Vec::new();
 	for i in 0..3 {
@@ -482,6 +551,9 @@ fn cook(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_shop: table of shops -> record (12 bytes, list of goods, name).
+///
+/// t_shop: таблица магазинов -> запись (12 байт, список товаров, название).
 fn shop(d: &mut Disc) -> Res<()> {
 	let mut ts = d.ptr_table(0, usize::MAX)?;
 	ts.sort();
@@ -495,6 +567,9 @@ fn shop(d: &mut Disc) -> Res<()> {
 	Ok(())
 }
 
+/// t_mgame: mini-games. Records: empty / an 11-byte header + strings / strings only.
+///
+/// t_mgame: мини-игры. Записи: пусто / заголовок 11 байт + строки / только строки.
 fn mgame(d: &mut Disc) -> Res<()> {
 	let ts = d.ptr_table(0, usize::MAX)?;
 	let mut u = ts.clone();

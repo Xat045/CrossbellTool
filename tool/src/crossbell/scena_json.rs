@@ -1,3 +1,33 @@
+//! Full scene script (Calmare text) <-> JSON.
+//!
+//! JSON structure:
+//! {
+//!   "kiseki": "scena",
+//!   "script": [
+//!     "calmare zero_k scena",
+//!     { "line": "fn[1]", "body": [ ...nested commands... ] },
+//!     { "line": "TextTalk name[0]", "text": [ "page 1", "page 2\nsecond line" ] },
+//!     "CharTurnTo name[0] 45deg 500deg/s"
+//!   ]
+//! }
+//! A line is one command; "body" is a nested block (if/while/switch/fn/npc…);
+//! "text" holds the dialogue windows; a \n inside a window is a line break in the game.
+//!
+//! Полный скрипт сцены (текст Calmare) <-> JSON.
+//!
+//! Структура JSON:
+//! {
+//! "kiseki": "scena",
+//! "script": [
+//! "calmare zero_k scena",
+//! { "line": "fn[1]", "body": [ ...вложенные команды... ] },
+//! { "line": "TextTalk name[0]", "text": [ "страница 1", "страница 2\nвторая строка" ] },
+//! "CharTurnTo name[0] 45deg 500deg/s"
+//! ]
+//! }
+//! Строка = одна команда; "body" — вложенный блок (if/while/switch/fn/npc…);
+//! "text" — окна диалога, перевод строки \n внутри окна = перевод строки в игре.
+
 #[allow(unused_imports)]
 use crate::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -70,6 +100,9 @@ fn parse_block(lines: &[&str], i: &mut usize, indent: usize) -> Result<Vec<Value
 	Ok(out)
 }
 
+/// Calmare text -> JSON (a string).
+///
+/// Текст Calmare -> JSON (строка).
 pub fn to_json(clm: &str) -> Result<String, String> {
 	let clm = clm.replace("\r\n", "\n");
 	let lines: Vec<&str> = clm.split('\n').collect();
@@ -140,6 +173,9 @@ fn emit(v: &Value, indent: usize, out: &mut String) -> Result<(), String> {
 	Ok(())
 }
 
+/// JSON -> Calmare text.
+///
+/// JSON -> текст Calmare.
 pub fn from_json(src: &str) -> Result<String, String> {
 	let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
 	let v: Value = serde_json::from_str(src).map_err(|e| lformat!("ошибка JSON (строка {}, столбец {}): {}", "JSON error (line {}, column {}): {}", e.line(), e.column(), json_err_ru(&e)))?;

@@ -1,3 +1,23 @@
+//! Icons in the Compare text for Zero / Azure: #…I / #…M codes are drawn with pictures from the game's textures.
+//!
+//! * #0I…#159I are cells of c_icon1 (sepith, items, statuses); #…M and {item[N]} are item icons from t_item.
+//!   They are shown as they are.
+//! * #160I and up are buttons of the PC version. Which button it is is stored in the game's executable, so each
+//!   number is assigned once to a gamepad button (by position: "bottom", "R3"…) and separately to a key.
+//!   The pictures come from buttons.itp / buttons_ps5.itp (gamepads) and keys.itp (keyboard and mouse).
+//!
+//! Display only: nothing is written to the translation files.
+//!
+//! Значки в тексте Сверки Zero / Azure: коды #…I / #…M показываются картинками из текстур игры.
+//!
+//! * #0I…#159I — ячейки c_icon1 (сепит, предметы, статусы); #…M и {item[N]} — значок предмета по t_item.
+//! Показываются сами.
+//! * #160I и выше — кнопки версии для ПК. Какая это кнопка, записано в самой программе игры, поэтому
+//! номер один раз назначается кнопкой геймпада (по месту: «нижняя», «R3»…) и отдельно — клавишей.
+//! Значки — из buttons.itp / buttons_ps5.itp (геймпады) и keys.itp (клавиатура и мышь).
+//!
+//! Только для показа: в файлы перевода ничего не пишется.
+
 #[allow(unused_imports)]
 use crossbell_tool::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -6,24 +26,45 @@ use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+/// Placeholder character for a code in the text (Unicode private use area, never used in the game texts).
+///
+/// Символ-заместитель для кода в тексте (частная область Unicode, в текстах игр не встречается).
 pub const SENT0: u32 = 0xF0000;
 
+/// #…M (icon by item number): an offset so it isn't confused with #…I.
+///
+/// Zero / Azure: #…M (значок по номеру предмета) — сдвиг, чтобы не путать с #…I.
 pub const ITEM_BASE: u32 = 0x4000;
+/// Achievement icon (record.itp, an 8×8 grid of 128-pixel cells): offset of the cell number.
+///
+/// Zero / Azure: значок достижения (record.itp, сетка 8×8 по 128 точек) — сдвиг номера ячейки.
 pub const RECORD_BASE: u32 = 0x6000;
+/// #0I…#159I are cells of c_icon1 (sepith, items); #160I and up are buttons of the PC version.
+///
+/// Zero / Azure: #0I…#159I — ячейки c_icon1 (сепит, предметы); #160I и выше — кнопки версии для ПК.
 const ED7_BTN_MIN: u32 = 160;
 
 fn ed7() -> Option<crossbell_tool::crossbell::scena::Title> {
 	crossbell_tool::crossbell::compare::ed7()
 }
 
+/// True if the code is an icon from the game texture (shown as is), not an action button.
+///
+/// Значок из текстуры игры (показывается сам), а не кнопка-действие.
 pub fn is_atlas(n: u32) -> bool {
 	!(ED7_BTN_MIN..ITEM_BASE).contains(&n)
 }
 
+/// How the code is written in the text: #165I, an item (#060M), an achievement.
+///
+/// Как код записан в тексте: #165I, предмет (#060M), достижение.
 pub fn code_label(n: u32) -> String {
 	if n >= RECORD_BASE { lformat!("достижение {}", "achievement {}", n - RECORD_BASE + 1) } else if n >= ITEM_BASE { lformat!("предмет {}", "item {}", n - ITEM_BASE) } else { format!("#{n}I") }
 }
 
+/// Device names; the fifth is PlayStation 5 (buttons_ps5.itp).
+///
+/// Названия устройств: пятое — PlayStation 5 (buttons_ps5.itp).
 pub fn devices() -> [&'static str; 6] {
 	devices_list()
 }
@@ -58,6 +99,9 @@ pub fn pad_table() -> Vec<(&'static str, &'static str)> {
 ]
 }
 
+/// Keys and mouse in keys.itp (64-pixel grid, 16 per row): (key, row, column).
+///
+/// Клавиши и мышь в keys.itp (сетка 64 точки, 16 в ряд): (ключ, строка, столбец).
 pub fn keys() -> Vec<(String, u32, u32)> {
 	let mut v = Vec::new();
 	let mut row = |r: u32, names: &[&str]| {
@@ -78,6 +122,9 @@ pub fn keys() -> Vec<(String, u32, u32)> {
 	v
 }
 
+/// Gamepad buttons in buttons.itp (64-pixel grid): a set is 4 rows, a button is (row, column).
+///
+/// Кнопки геймпада в buttons.itp (сетка 64): набор — 4 строки, кнопка — (строка, столбец).
 fn pad_cell(key: &str) -> Option<(u32, u32)> {
 	Some(match key {
 		"south" => (0, 0),
@@ -104,8 +151,14 @@ fn pad_cell(key: &str) -> Option<(u32, u32)> {
 		_ => return None,
 	})
 }
+/// First row of each set: PlayStation, Xbox, Switch, Steam Deck, and the second one (as Xbox).
+///
+/// Первая строка набора: PlayStation, Xbox, Switch, Steam Deck, второй (как Xbox).
 const SET_ROW: [u32; 5] = [0, 4, 8, 12, 0];
 
+/// Default buttons, from the System → Options screen (PlayStation) and the hint texts.
+///
+/// Кнопки по умолчанию — по экрану «System → Options» (PlayStation) и тексту подсказок.
 pub fn default_pad(n: u32) -> Option<&'static str> {
 	let azure = ed7() == Some(crossbell_tool::crossbell::scena::Title::Azure);
 	Some(match n {
@@ -121,6 +174,9 @@ pub fn default_pad(n: u32) -> Option<&'static str> {
 		_ => return None,
 	})
 }
+/// Default keys, from the same settings screen.
+///
+/// Клавиши по умолчанию — по тому же экрану настроек.
 fn default_kb(n: u32) -> Option<&'static str> {
 	let azure = ed7() == Some(crossbell_tool::crossbell::scena::Title::Azure);
 	Some(match n {
@@ -137,6 +193,9 @@ fn default_kb(n: u32) -> Option<&'static str> {
 	})
 }
 
+/// What the code does, from the game's control settings screen.
+///
+/// Что делает код — по экрану настроек управления игры.
 pub fn action_name(n: u32) -> Option<&'static str> {
 	let azure = ed7() == Some(crossbell_tool::crossbell::scena::Title::Azure);
 	Some(match n {
@@ -156,33 +215,60 @@ pub struct Buttons {
 	pub on: bool,
 	pub device: usize,
 	pub game_dir: String,
+	/// code number -> gamepad button (a key from PAD)
+	///
+	/// номер -> кнопка геймпада (ключ из PAD)
 	pub pad: BTreeMap<u32, String>,
+	/// code number -> keyboard key
+	///
+	/// номер -> клавиша
 	pub kb: BTreeMap<u32, String>,
 	icons: Option<image::RgbaImage>,
 	prompts: Option<image::RgbaImage>,
+	/// keyboard (keys.itp), PlayStation 5, achievements; item number -> c_icon1 cell (t_item._dt)
+	///
+	/// клавиатура (keys.itp), PlayStation 5, достижения; номер предмета -> ячейка c_icon1 (t_item._dt)
 	keys_img: Option<image::RgbaImage>,
 	ps5_img: Option<image::RgbaImage>,
 	record_img: Option<image::RgbaImage>,
+	/// craft name / description (t_magic) -> type icon (S, C, CC, Sp) in c_icon1
+	///
+	/// название / описание ремесла (t_magic) -> значок типа (S, C, CC, Sp) в c_icon1
 	crafts: HashMap<String, u32>,
 	items: HashMap<u32, u32>,
 	loaded_from: String,
 	cache: HashMap<String, Option<(TextureHandle, f32)>>,
+	/// icon width / height (for its place in the line; computed without the graphics card)
+	///
+	/// ширина/высота значка (для места в строке; считается без видеокарты)
 	aspects: std::cell::RefCell<HashMap<String, f32>>,
 	nonempty: std::cell::RefCell<HashMap<String, bool>>,
 	pub status: String,
 }
 
+/// File with the button assignments (the older name is moved once).
+///
+/// Назначения кнопок (прежнее имя KisekiCompare_buttons.txt — переносится один раз).
 pub fn map_file() -> &'static str {
 	"CrossbellCompare_buttons.txt"
 }
+/// Built-in icon sets: the "Icons\<folder>" folder next to the program: (name, folder).
+///
+/// Встроенные наборы значков — папка «Значки\<папка>» рядом с программой: (название, папка).
 pub const ED7_GAMES: [(&str, &str); 2] = [("Zero", "Zero"), ("Azure", "Azure")];
 
+/// Built-in icon folder of the current game.
+///
+/// Папка встроенных значков для текущей игры («Значки\Zero» или «Значки\Azure»).
 pub fn ed7_icons_dir() -> &'static str {
 	if ed7() == Some(crossbell_tool::crossbell::scena::Title::Azure) { "Azure" } else { "Zero" }
 }
 
 pub use crossbell_tool::pack;
 
+/// The "Icons" folder next to the program.
+///
+/// Папка «Значки» рядом с программой.
 pub fn icons_root() -> PathBuf {
 	crate::gui_common::exe_dir().join(tr("Значки", "Icons"))
 }
@@ -228,6 +314,9 @@ impl Buttons {
 		let _ = std::fs::write(crate::gui_common::exe_dir().join(map_file()), s);
 	}
 
+	/// Loads the icons of the chosen set (from data.dat or the "Icons" folder) if they are not loaded yet.
+	///
+	/// Загрузить значки выбранного набора («data.dat» или папка «Значки»), если ещё не загружены.
 	pub fn ensure_loaded(&mut self) {
 		if !ED7_GAMES.iter().any(|g| g.1 == self.game_dir.trim()) {
 			let l = self.game_dir.to_lowercase();
@@ -313,10 +402,16 @@ impl Buttons {
 		);
 	}
 
+	/// Craft type icon for a t_magic row (by the English text): c_icon1 cell number.
+	///
+	/// Значок типа ремесла для строки t_magic (по английскому тексту): номер ячейки c_icon1.
 	pub fn craft_cell(&self, en: &str) -> Option<u32> {
 		self.crafts.get(&craft_key(en)).copied()
 	}
 
+	/// Whether the code will be drawn as an icon (otherwise as a framed number).
+	///
+	/// Будет ли код нарисован значком (иначе — номер в рамке).
 	pub fn drawable(&self, n: u32) -> bool {
 		if is_atlas(n) {
 			let Some((key, rects, src)) = self.locate(n) else { return false };
@@ -333,14 +428,23 @@ impl Buttons {
 		}
 	}
 
+	/// Gamepad button of a code: the user's assignment or the one from the game files.
+	///
+	/// Кнопка геймпада кода: своя (назначенная) или из файлов игры.
 	pub fn pad_of(&self, n: u32) -> Option<String> {
 		self.pad.get(&n).cloned().or_else(|| default_pad(n).map(str::to_string))
 	}
 
+	/// Assigned by the user (not taken from the game files).
+	///
+	/// Назначено вручную (а не взято из файлов игры).
 	pub fn is_custom(&self, n: u32) -> bool {
 		if self.device == 5 { self.kb.contains_key(&n) } else { self.pad.contains_key(&n) }
 	}
 
+	/// Key of a code: the user's or the one from the game's settings screen.
+	///
+	/// Клавиша кода: своя или из экрана настроек игры.
 	pub fn kb_of(&self, n: u32) -> Option<String> {
 		self.kb.get(&n).cloned().or_else(|| default_kb(n).map(str::to_string))
 	}
@@ -349,6 +453,9 @@ impl Buttons {
 		self.icons.is_some() || self.prompts.is_some()
 	}
 
+	/// Texture of a key: 0 icons, 1 buttons, 2 keys, 3 PlayStation 5, 4 achievements.
+	///
+	/// Какая текстура у ключа: 0 — значки, 1 — кнопки, 2 — клавиши, 3 — PlayStation 5, 4 — достижения.
 	fn src_img(&self, src: u8) -> Option<&image::RgbaImage> {
 		match src {
 			0 => self.icons.as_ref(),
@@ -359,6 +466,9 @@ impl Buttons {
 		}
 	}
 
+	/// The assignment or the device changed: the icons must be rebuilt.
+	///
+	/// Сменили назначение или устройство — значки пересобрать.
 	pub fn changed(&mut self) {
 		self.cache.retain(|k, _| k.starts_with("i:"));
 		self.aspects.borrow_mut().retain(|k, _| k.starts_with("i:"));
@@ -388,6 +498,9 @@ impl Buttons {
 		}
 	}
 
+	/// Cells of all buttons of a key (for a combination, of each part).
+	///
+	/// Места всех кнопок ключа (для комбинаций — каждой части).
 	fn cells_of(key: &str) -> Option<Vec<(u32, u32, u32, u32)>> {
 		let (pre, body) = if let Some(b) = key.strip_prefix("k:") {
 			("k:".to_string(), b)
@@ -417,6 +530,9 @@ impl Buttons {
 		}
 	}
 
+	/// Width / height of the icon of code n (by the opaque part of the picture).
+	///
+	/// Ширина/высота значка кода n (по непрозрачной части картинки).
 	pub fn aspect(&self, n: u32) -> f32 {
 		let Some((key, rects, src)) = self.locate(n) else { return 1.0 };
 		if let Some(a) = self.aspects.borrow().get(&key) {
@@ -428,6 +544,9 @@ impl Buttons {
 		a
 	}
 
+	/// Cuts an icon out without its transparent margins.
+	///
+	/// Вырезать значок без прозрачных полей.
 	fn trimmed(img: &image::RgbaImage, x: u32, y: u32, w: u32, h: u32) -> Option<image::RgbaImage> {
 		if x + w > img.width() || y + h > img.height() {
 			return None;
@@ -448,6 +567,9 @@ impl Buttons {
 		Some(image::imageops::crop_imm(&sub, x0, y0, x1 - x0, y1 - y0).to_image())
 	}
 
+	/// One icon or a combination: the parts side by side with "+" between them.
+	///
+	/// Один значок или комбинация: части рядом, между ними «+».
 	fn compose(img: &image::RgbaImage, rects: &[(u32, u32, u32, u32)]) -> Option<image::RgbaImage> {
 		let parts: Vec<image::RgbaImage> = rects.iter().map(|&(x, y, w, h)| Self::trimmed(img, x, y, w, h)).collect::<Option<_>>()?;
 		if parts.len() == 1 {
@@ -488,6 +610,9 @@ impl Buttons {
 		(tex, t.width() as f32 / t.height() as f32)
 	}
 
+	/// Icon of code n on the chosen device: (texture, width / height). None if it is not found or not assigned.
+	///
+	/// Значок для кода n на выбранном устройстве: (текстура, ширина/высота). None — не найден или не назначен.
 	pub fn icon(&mut self, ctx: &egui::Context, n: u32) -> Option<(TextureHandle, f32)> {
 		let (key, rects, src) = self.locate(n)?;
 		if let Some(v) = self.cache.get(&key) {
@@ -499,6 +624,9 @@ impl Buttons {
 		v
 	}
 
+	/// Icon of a button by its key "p:device:button" / "k:key" (for the palette in the assignment window).
+	///
+	/// Значок кнопки по ключу «p:устройство:кнопка» / «k:клавиша» (для палитры в окне назначения).
 	pub fn cell(&mut self, ctx: &egui::Context, key: &str) -> Option<(TextureHandle, f32)> {
 		if let Some(v) = self.cache.get(key) {
 			return v.clone();
@@ -509,6 +637,9 @@ impl Buttons {
 		v
 	}
 
+	/// Assignment label: "R3", "Q" or nothing.
+	///
+	/// Подпись назначения: «R3», «Q» или пусто.
 	pub fn label(&self, n: u32) -> Option<String> {
 		if self.device == 5 {
 			self.kb_of(n)
@@ -518,6 +649,9 @@ impl Buttons {
 	}
 }
 
+/// Parts of a combination "L2+R2" / "Ctrl+Num +": a "+" at the end of a part (the Num + key) stays with it.
+///
+/// Части комбинации «L2+R2» / «Ctrl+Num +»: «+» в конце части (клавиша Num +) остаётся при ней.
 pub fn split_combo(s: &str) -> Vec<String> {
 	let mut v: Vec<String> = Vec::new();
 	for seg in s.split('+') {
@@ -540,6 +674,11 @@ pub fn split_combo(s: &str) -> Vec<String> {
 	v
 }
 
+/// #56I (a c_icon1 cell or a button), #060M (the icon of item 60) and {item[N]} become placeholder characters
+/// (before cleaning, so they are not cut out).
+///
+/// #56I (ячейка c_icon1 или кнопка), #060M (значок предмета 60) и {item[N]} — в символы-заместители
+/// (до clean, чтобы они не вырезались).
 pub fn mark_codes(s: &str) -> String {
 	let c: Vec<char> = s.chars().collect();
 	let mut out = String::with_capacity(s.len());
@@ -580,6 +719,11 @@ pub fn mark_codes(s: &str) -> String {
 	}
 	out
 }
+/// t_item._dt: item number -> c_icon1 cell (the 6th byte of a 28-byte record).
+/// Layout: 10 groups by hundreds, each with a table of record offsets.
+///
+/// t_item._dt — номер предмета -> ячейка c_icon1 (6-й байт записи из 28 байт).
+/// Устройство: 10 групп по сотням, у каждой — таблица смещений записей.
 pub fn parse_t_item(b: &[u8]) -> HashMap<u32, u32> {
 	let u16at = |o: usize| b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
 	let mut m = HashMap::new();
@@ -608,10 +752,18 @@ pub fn parse_t_item(b: &[u8]) -> HashMap<u32, u32> {
 	m
 }
 
+/// Whether the text has icon codes (a quick check before markup).
+///
+/// Есть ли в тексте коды значков (быстрая проверка перед разметкой).
 pub fn has_codes(s: &str) -> bool {
 	(s.contains('#') && (s.contains('I') || s.contains('M'))) || s.contains("{item[")
 }
 
+/// t_record rows -> record.itp cell. The table has the achievement names first, then "None", then the descriptions in
+/// the same order; the icon is by achievement number.
+///
+/// Строки t_record -> ячейка record.itp. В таблице сначала названия достижений,
+/// потом «None», потом описания в том же порядке; значок — по номеру достижения.
 pub fn record_cells(d: &crossbell_tool::crossbell::compare::Data) -> HashMap<usize, u32> {
 	let mut rows: Vec<(u32, usize)> = d
 		.pairs
@@ -635,6 +787,11 @@ fn craft_key(s: &str) -> String {
 	s.replace("\\n", "").chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+/// t_magic._dt, crafts: record type 7 = C, 8 = S (the player chooses S-Break, so S),
+/// 4 = CC or Sp (Sp has 100 at the 9th or 10th byte). The name and description are offsets at the end of the record.
+///
+/// t_magic._dt — ремёсла: тип записи 7 = C, 8 = S (S-Break выбирает игрок, поэтому S),
+/// 4 = CC или Sp (у Sp на месте 9-го или 10-го байта 100). Название и описание — смещения в конце записи.
 pub fn parse_t_magic(b: &[u8]) -> HashMap<String, u32> {
 	let u16at = |o: usize| b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
 	let mut m = HashMap::new();
@@ -668,6 +825,11 @@ pub fn parse_t_magic(b: &[u8]) -> HashMap<String, u32> {
 	m
 }
 
+/// t_quartz._dt: (quartz: number -> element 0…6, Azure master quartz: number -> element).
+/// A quartz record is 28 bytes (number, element from 1, …); in Azure the master quartz table offset comes first (44-byte records).
+///
+/// t_quartz._dt — (кварц: номер -> стихия 0…6, мастер-кварц Azure: номер -> стихия).
+/// Запись кварца — 28 байт (номер, стихия с 1, …); в Azure в начале — смещение таблицы мастер-кварца (записи по 44 байта).
 pub fn parse_t_quartz(b: &[u8], azure: bool) -> (HashMap<u32, u32>, HashMap<u32, u32>) {
 	let u16at = |o: usize| b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as u32);
 	let (mut q, mut mq) = (HashMap::new(), HashMap::new());
@@ -691,11 +853,17 @@ pub fn parse_t_quartz(b: &[u8], azure: bool) -> (HashMap<u32, u32>, HashMap<u32,
 	(q, mq)
 }
 
+/// Placeholder character -> code number.
+///
+/// Символ-заместитель -> номер кода.
 pub fn code_of(c: char) -> Option<u32> {
 	let v = c as u32;
 	(SENT0..SENT0 + 0xFFFF).contains(&v).then(|| v - SENT0)
 }
 
+/// All icon codes in the Russian text: number -> (how many times, an example of the text around it).
+///
+/// Все коды значков в русском тексте: номер -> (сколько раз, пример текста вокруг).
 pub fn scan(texts: impl Iterator<Item = String>) -> BTreeMap<u32, (usize, String)> {
 	let mut m: BTreeMap<u32, (usize, String)> = BTreeMap::new();
 	for t in texts {

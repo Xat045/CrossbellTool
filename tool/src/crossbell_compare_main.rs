@@ -1,4 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+//! CrossbellCompare: English and Russian text of Trails from Zero and Trails to Azure side by side, with search and checks.
+//!
+//! CrossbellCompare — английский и русский текст Trails from Zero и Trails to Azure рядом, с поиском и «Проверками».
+
 #[allow(unused_imports)]
 use crossbell_tool::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]

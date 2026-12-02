@@ -1,3 +1,7 @@
+//! Scenarios scena_us/*.bin (Calmare engine, ED7 format).
+//!
+//! Сценарии scena_us/*.bin (движок Calmare, формат ED7).
+
 #[allow(unused_imports)]
 use crate::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -34,10 +38,16 @@ fn read(title: Title, data: &[u8]) -> Result<Scena, String> {
 	Scena::read(title.game(), data).map_err(|e| lformat!("не удалось разобрать сценарий: {e}", "could not parse the script: {e}"))
 }
 
+/// .bin -> text. Returns the text and a warning (if any).
+///
+/// .bin -> текст. Возвращает текст и предупреждение (если есть).
 pub fn decompile(title: Title, data: &[u8]) -> Result<(String, Option<String>), String> {
 	decompile_inner(title, data).map(|(text, warn, _)| (text, warn))
 }
 
+/// The same, plus the file built from the text during the self-check (so it isn't built a second time).
+///
+/// То же, плюс файл, собранный из текста при самопроверке (чтобы не собирать его второй раз).
 fn decompile_inner(title: Title, data: &[u8]) -> Result<(String, Option<String>, Vec<u8>), String> {
 	let game = title.game();
 	let scena = read(title, data)?;
@@ -59,6 +69,9 @@ fn decompile_inner(title: Title, data: &[u8]) -> Result<(String, Option<String>,
 	Ok((text, warn, bin))
 }
 
+/// .bin -> JSON (the full script). Checks that the JSON builds into the same file as the script.
+///
+/// .bin -> JSON (полный скрипт). Проверяет, что JSON собирается в тот же файл, что и скрипт.
 pub fn decompile_json(title: Title, data: &[u8]) -> Result<(String, Option<String>), String> {
 	let (clm, warn, a) = decompile_inner(title, data)?;
 	let json = crate::crossbell::scena_json::to_json(&clm)?;
@@ -70,6 +83,9 @@ pub fn decompile_json(title: Title, data: &[u8]) -> Result<(String, Option<Strin
 	Ok((json, warn))
 }
 
+/// JSON or Calmare text -> .bin
+///
+/// JSON или текст Calmare -> .bin
 pub fn compile_any(src: &str, file_name: &str) -> Result<(Vec<u8>, Vec<String>), String> {
 	if crate::crossbell::scena_json::looks_like(src) {
 		let clm = crate::crossbell::scena_json::from_json(src)?;
@@ -82,6 +98,9 @@ pub fn compile_any(src: &str, file_name: &str) -> Result<(Vec<u8>, Vec<String>),
 	}
 }
 
+/// text -> .bin. Returns the data and a list of warnings.
+///
+/// текст -> .bin. Возвращает данные и список предупреждений.
 pub fn compile(src: &str, file_name: &str) -> Result<(Vec<u8>, Vec<String>), String> {
 	compile_inner(src, file_name)
 }
@@ -145,6 +164,9 @@ fn render_diags(file_name: &str, src: &str, diags: &[calmare::parse::Diag]) -> V
 	out
 }
 
+/// Calmare errors tied to the lines of the JSON file.
+///
+/// Ошибки Calmare с привязкой к строкам JSON-файла.
 fn json_errors(json_src: &str, clm: &str) -> String {
 	let clm = crate::crossbell::text::normalize(clm).into_owned();
 	let (_, diags) = calmare::parse(&clm, None);
@@ -189,6 +211,9 @@ fn json_errors(json_src: &str, clm: &str) -> String {
 	out.trim_end().to_string()
 }
 
+/// .bin -> JSON without the self-check (for Compare: fast, read only).
+///
+/// .bin -> JSON без самопроверки (для Сверки: быстро, только чтение).
 pub fn quick_json(title: Title, data: &[u8]) -> Result<String, String> {
 	let scena = read(title, data)?;
 	let text = calmare::to_string(title.game(), &calmare::Content::ED7Scena(scena), None);
@@ -210,6 +235,10 @@ impl Title {
 	}
 }
 
+/// Game by folder: zero.exe / ao.exe next to it (up to 4 levels up) or by the folder name ("Trails from Zero"…).
+///
+/// Игра по папке: zero.exe / ao.exe рядом (до 4 уровней вверх) или по имени папки
+/// («Trails from Zero», «TrailsToAzureRus»…).
 pub fn detect_title(dir: &std::path::Path) -> Option<Title> {
 	let mut cur = Some(dir);
 	let mut depth = 0;

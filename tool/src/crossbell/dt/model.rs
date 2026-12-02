@@ -1,3 +1,11 @@
+//! General model of ._dt tables: a file is a sequence of items (data blocks and strings). Pointers in data blocks
+//! refer to items by label and are recomputed when building, so strings can be of any length.
+//!
+//! Универсальная модель таблиц ._dt: файл = последовательность элементов
+//! (блоки данных и строки). Указатели в блоках данных ссылаются на элементы
+//! по меткам и пересчитываются при сборке, поэтому строки можно делать
+//! любой длины.
+
 #[allow(unused_imports)]
 use crate::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -19,6 +27,9 @@ pub struct Disc<'a> {
 	pub d: &'a [u8],
 	items: BTreeMap<usize, Kind>,
 	ptrs: BTreeMap<usize, (u8, usize)>,
+	/// 32-bit "record size" fields: how many bytes from the end of the field to the start of the target item
+	///
+	/// 32-битные поля «размер записи»: сколько байт от конца поля до начала элемента-цели
 	sizes: BTreeMap<usize, usize>,
 }
 
@@ -27,6 +38,9 @@ impl<'a> Disc<'a> {
 		Disc { d, items: BTreeMap::new(), ptrs: BTreeMap::new(), sizes: BTreeMap::new() }
 	}
 
+	/// Size field at position `slot`: the record ends where item `target` begins.
+	///
+	/// Поле размера в позиции `slot`: запись заканчивается там, где начинается элемент `target`.
 	pub fn size32(&mut self, slot: usize, target: usize) {
 		self.sizes.insert(slot, target);
 	}
@@ -62,6 +76,9 @@ impl<'a> Disc<'a> {
 		}
 	}
 
+	/// Zero-terminated string starting at `o`.
+	///
+	/// Строка с нулём в конце, начинающаяся в `o`.
 	pub fn string(&mut self, o: usize) -> Res<usize> {
 		if o >= self.d.len() {
 			return Err(lformat!("строка за концом файла (0x{o:X})", "string past the end of the file (0x{o:X})"));
@@ -73,6 +90,9 @@ impl<'a> Disc<'a> {
 		Ok(o)
 	}
 
+	/// Fixed-length data block.
+	///
+	/// Блок данных фиксированной длины.
 	pub fn data(&mut self, o: usize, n: usize) -> Res<usize> {
 		if n == 0 { return Ok(o) }
 		if o.checked_add(n).is_none_or(|e| e > self.d.len()) {
@@ -82,6 +102,9 @@ impl<'a> Disc<'a> {
 		Ok(o)
 	}
 
+	/// Data block that runs up to the next item.
+	///
+	/// Блок данных, идущий до следующего элемента.
 	pub fn data_open(&mut self, o: usize) -> Res<usize> {
 		if !self.items.contains_key(&o) {
 			self.add(o, Kind::Open)?;
@@ -89,18 +112,27 @@ impl<'a> Disc<'a> {
 		Ok(o)
 	}
 
+	/// 16-bit pointer at position `slot`. Returns the target address.
+	///
+	/// 16-битный указатель в позиции `slot`. Возвращает адрес цели.
 	pub fn p16(&mut self, slot: usize) -> Res<usize> {
 		let t = self.u16(slot)?;
 		self.ptrs.insert(slot, (2, t));
 		Ok(t)
 	}
 
+	/// 32-bit pointer at position `slot`.
+	///
+	/// 32-битный указатель в позиции `slot`.
 	pub fn p32(&mut self, slot: usize) -> Res<usize> {
 		let t = self.u32(slot)?;
 		self.ptrs.insert(slot, (4, t));
 		Ok(t)
 	}
 
+	/// String by a 16-bit pointer (0 = no string).
+	///
+	/// Строка по 16-битному указателю (0 = нет строки).
 	pub fn str16(&mut self, slot: usize) -> Res<Option<usize>> {
 		let t = self.u16(slot)?;
 		if t == 0 { return Ok(None) }
@@ -108,6 +140,11 @@ impl<'a> Disc<'a> {
 		self.string(t).map(Some)
 	}
 
+	/// Table of 16-bit pointers starting at `start`, as long as up to the first target.
+	/// Zero values are not counted as pointers.
+	///
+	/// Таблица 16-битных указателей, начиная с `start`, длиной до первой цели.
+	/// Нулевые значения указателями не считаются.
 	pub fn ptr_table(&mut self, start: usize, limit: usize) -> Res<Vec<usize>> {
 		let mut p = start;
 		let mut m = limit.min(self.d.len());
@@ -128,6 +165,9 @@ impl<'a> Disc<'a> {
 		Ok(out)
 	}
 
+	/// Consecutive strings from `o` to `end`.
+	///
+	/// Подряд идущие строки с `o` до `end`.
 	pub fn strings_until(&mut self, mut o: usize, end: usize) -> Res<()> {
 		while o < end {
 			self.string(o)?;
@@ -292,6 +332,9 @@ impl Doc {
 		self.items.iter().filter(|i| matches!(i, Item::Str { .. })).count()
 	}
 
+	/// Builds the binary file.
+	///
+	/// Сборка бинарного файла.
 	pub fn build(&self) -> Res<Vec<u8>> {
 		let mut offs = Vec::with_capacity(self.items.len());
 		let mut pos = 0usize;
@@ -337,6 +380,9 @@ impl Doc {
 		Ok(out)
 	}
 
+	/// Item header: "@@@ dN: …" for data, "@@ sN [+tail]" for strings.
+	///
+	/// Заголовок элемента: «@@@ dN: …» для данных, «@@ sN [+хвост]» для строк.
 	pub fn item_header(&self, i: usize) -> String {
 		let label = |i: usize| match &self.items[i] {
 			Item::Data(_) => format!("d{i}"),
@@ -374,6 +420,9 @@ impl Doc {
 		s
 	}
 
+	/// Text of a string for editing (None for a data block).
+	///
+	/// Текст строки для редактирования (None для блока данных).
 	pub fn item_text(&self, i: usize) -> Option<String> {
 		match &self.items[i] {
 			Item::Str { bytes, .. } => Some(text::decode(bytes)),
@@ -381,6 +430,9 @@ impl Doc {
 		}
 	}
 
+	/// Text representation.
+	///
+	/// Текстовое представление.
 	pub fn to_text(&self, header: &str) -> String {
 		let mut s = String::new();
 		s.push_str(header);
@@ -394,6 +446,9 @@ impl Doc {
 		s
 	}
 
+	/// Parses the text representation. Errors include the line number.
+	///
+	/// Разбор текстового представления. Ошибки содержат номер строки.
 	pub fn from_text(src: &str) -> Res<Doc> {
 		let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
 		let lines: Vec<&str> = src.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
@@ -507,6 +562,9 @@ fn parse_hex(s: &str) -> Option<Vec<u8>> {
 	(0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
+/// Adds the text of a string (escaping lines that start with "@@").
+///
+/// Добавить текст строки (с экранированием строк, начинающихся с «@@»).
 pub fn push_text_lines(s: &mut String, t: &str) {
 	for line in t.split('\n') {
 		if line.starts_with("@@") {

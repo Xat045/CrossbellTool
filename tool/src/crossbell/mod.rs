@@ -1,3 +1,7 @@
+//! Trails from Zero / Trails to Azure: decompiling and building (jobs, scena, text, itp, dt, dds) and comparison (compare, checks).
+//!
+//! Trails from Zero / Trails to Azure: разборка и сборка (jobs, scena, text, itp, dt, dds), Сверка (compare, checks).
+
 #[allow(unused_imports)]
 use crate::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]

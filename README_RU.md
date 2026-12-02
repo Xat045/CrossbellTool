@@ -186,6 +186,8 @@ CrossbellTool file [--game zero|azure] <файл>
 
 Нужны Windows, [Rust](https://rustup.rs) и Visual Studio Build Tools с Windows SDK. Версия компилятора указана в `rust-toolchain.toml`.
 
+В исходниках есть комментарии на английском и русском: что делает каждая часть кода.
+
 ```
 cargo build --release -p crossbell-tool
 ```

@@ -1,4 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+//! CrossbellTool: decompiles and builds the files of Trails from Zero and Trails to Azure. Without parameters it opens the window; with parameters it is a command line tool.
+//!
+//! CrossbellTool — разборка и сборка файлов Trails from Zero и Trails to Azure. Без параметров открывается окно; с параметрами — командная строка.
+
 #[allow(unused_imports)]
 use crossbell_tool::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -119,6 +123,9 @@ fn cli(args: Vec<String>) -> i32 {
 	if s.failed > 0 { 1 } else { 0 }
 }
 
+/// Sprite .itc -> a "name_frames" folder with PNG frames.
+///
+/// Спрайт .itc -> папка «имя_frames» с кадрами PNG.
 fn sprite_frames(f: &std::path::Path, data: &[u8]) -> i32 {
 	let dir = f.with_file_name(format!("{}_frames", f.file_stem().unwrap_or_default().to_string_lossy()));
 	let r = itp::itc_decode(data).and_then(|frames| {
@@ -131,6 +138,9 @@ fn sprite_frames(f: &std::path::Path, data: &[u8]) -> i32 {
 	}
 }
 
+/// "name_frames" folder -> "name_new.itc": everything except the changed frames comes from the game file next to it.
+///
+/// Папка «имя_frames» -> «имя_new.itc»: из файла игры рядом берётся всё, кроме изменённых кадров.
 fn sprite_back(dir: &std::path::Path) -> i32 {
 	let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
 	let Some(base) = name.strip_suffix("_frames") else { leprintln!("ошибка: нужна папка <имя>_frames", "error: a <name>_frames folder is needed"); return 2 };

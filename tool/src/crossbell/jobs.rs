@@ -1,3 +1,7 @@
+//! Batch processing of folders: decompiling and building.
+//!
+//! Пакетная обработка папок: декомпиляция и сборка.
+
 #[allow(unused_imports)]
 use crate::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -17,20 +21,56 @@ static PALETTE_SKIPPED: AtomicUsize = AtomicUsize::new(0);
 #[derive(Clone, Debug)]
 pub struct Options {
 	pub title: Title,
+	/// folder with the game files (for decompiling)
+	///
+	/// папка с файлами игры (для декомпиляции)
 	pub game_dir: PathBuf,
+	/// folder with the texts / PNG
+	///
+	/// папка с текстами/PNG
 	pub proj_dir: PathBuf,
+	/// where to put the built files
+	///
+	/// куда класть собранные файлы
 	pub out_dir: PathBuf,
 	pub scena: bool,
 	pub tables: bool,
 	pub textures: bool,
+	/// decompile: the other data files go into the project as they are (they get into the build only if you changed them)
+	///
+	/// декомпиляция: остальные файлы data — в проект как есть (в сборку попадают, только если вы их изменили)
 	pub other: bool,
+	/// decompile: a file that can't be decompiled goes into the project as it is (otherwise it is skipped with a log entry)
+	///
+	/// декомпиляция: файл, который не разобрался, — в проект как есть (иначе пропустить, только запись в журнале)
 	pub keep_failed: bool,
+	/// decompile: textures to .dds (the same BC7 blocks, no re-encoding) instead of .png
+	///
+	/// декомпиляция: текстуры в .dds (те же блоки BC7, без перекодирования), а не в .png
 	pub tex_dds: bool,
+	/// build: first check the translation of the changed scenes and tables (service codes, placeholders); if broken, don't build
+	///
+	/// сборка: сначала проверить перевод изменённых сцен и таблиц (служебные коды, подстановки) — сломано: не собирать
 	pub check: bool,
+	/// file name mask: "c01*, t_town" (empty = all)
+	///
+	/// маска имён файлов: "c01*, t_town" (пусто = все)
 	pub mask: String,
+	/// build: only files changed since decompiling
+	///
+	/// сборка: только изменённые после декомпиляции файлы
 	pub only_changed: bool,
+	/// decompile: overwrite texts you have already changed
+	///
+	/// декомпиляция: перезаписывать тексты, уже изменённые вами
 	pub overwrite_edited: bool,
+	/// decompile: only these data folders (lowercase: "scena_us", "visual"…); None: all folders
+	///
+	/// декомпиляция: только эти папки data (нижний регистр: «scena_us», «visual»…); None — все папки
 	pub include: Option<Vec<String>>,
+	/// build: only these project folders (lowercase); None: all
+	///
+	/// сборка: только эти папки проекта (нижний регистр); None — все
 	pub build_only: Option<Vec<String>>,
 }
 
@@ -43,6 +83,9 @@ pub enum Kind {
 	Sprite,
 }
 
+/// Mark in the manifest: the file is in the project as it is in the game.
+///
+/// Метка в манифесте: файл лежит в проекте как есть, в том виде, как в игре.
 const RAW: &str = "raw";
 
 impl Kind {
@@ -57,18 +100,30 @@ impl Kind {
 	}
 }
 
+/// Game mark in the project folder: another game can't be decompiled into it or built from it.
+///
+/// Отметка игры в папке проекта: разобрать туда другую игру или собрать её как другую нельзя.
 const GAME_MARK: &str = ".kiseki_game.txt";
 
+/// Game the project was decompiled for.
+///
+/// Игра, для которой разобран проект.
 pub fn project_game(proj: &Path) -> Option<Title> {
 	let s = std::fs::read_to_string(proj.join(GAME_MARK)).ok()?;
 	[Title::Zero, Title::Azure].into_iter().find(|t| t.key() == s.trim())
 }
 
+/// The project folder is used by another game; they must not be mixed.
+///
+/// Папка проекта занята другой игрой — нельзя смешивать.
 fn project_mismatch(o: &Options) -> Option<String> {
 	let pg = project_game(&o.proj_dir).filter(|&pg| pg != o.title)?;
 	Some(lformat!("Папка проекта {} — для игры {}, а сейчас выбрана {}. Укажите для этой игры другую папку проекта.", "The project folder {} is for {}, but {} is selected now. Choose another project folder for this game.", o.proj_dir.display(), pg.label(), o.title.label()))
 }
 
+/// How many times a project file is larger than the game file (measured on Trails from Zero).
+///
+/// Во сколько раз файл проекта больше файла игры (замерено на Trails from Zero).
 fn unpack_factor(k: Kind) -> f64 {
 	match k {
 		Kind::Scena => 4.3,
@@ -82,7 +137,13 @@ pub trait Sink: Sync {
 	fn log(&self, s: &str);
 	fn progress(&self, done: usize, total: usize);
 	fn cancelled(&self) -> bool { false }
+	/// which file is being processed (for the window's status line: the name and how many are left)
+	///
+	/// какой файл сейчас в работе (для строки состояния окна: имя и сколько осталось)
 	fn current(&self, _name: &str) {}
+	/// how long a file took (for LOG\LOG.txt next to the program)
+	///
+	/// сколько шёл файл (для LOG\LOG.txt рядом с программой)
 	fn file_time(&self, _name: &str, _d: std::time::Duration) {}
 }
 
@@ -92,6 +153,9 @@ pub struct Summary {
 	pub skipped: usize,
 	pub failed: usize,
 	pub warnings: usize,
+	/// the build was stopped by the translation check: what is broken
+	///
+	/// сборка остановлена проверкой перевода: что сломано
 	pub check: Vec<String>,
 }
 
@@ -114,6 +178,9 @@ fn wildcard(pat: &[char], s: &[char]) -> bool {
 	}
 }
 
+/// Whether a file name (without extension) matches the mask.
+///
+/// Совпадает ли имя файла (без расширения) с маской.
 pub fn mask_match(mask: &str, stem: &str) -> bool {
 	let pats: Vec<&str> = mask.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|p| !p.is_empty()).collect();
 	if pats.is_empty() {
@@ -153,6 +220,9 @@ fn is_monster(lname: &str) -> bool {
 	lname.len() == 11 && lname.starts_with("ms") && lname.ends_with(".dat") && lname[2..7].bytes().all(|c| c.is_ascii_digit())
 }
 
+/// Name without extension ("t_town._dt" -> "t_town", "c0100.bin" -> "c0100").
+///
+/// Имя без расширения («t_town._dt» -> «t_town», «c0100.bin» -> «c0100»).
 fn stem_of(name: &str) -> String {
 	name.split('.').next().unwrap_or(name).to_string()
 }
@@ -162,6 +232,11 @@ fn is_in_scena_dir(rel: &Path, base: &Path) -> bool {
 	base_is || rel.parent().map(|p| p.components().any(|c| c.as_os_str().to_string_lossy().to_lowercase().starts_with("scena"))).unwrap_or(false)
 }
 
+/// Path of a file relative to the game's data folder: "scena_us/c0100.bin", "visual_us/c_plac00.itp".
+/// This way the folder structure in the project and in the output always repeats the game's data folder.
+///
+/// Путь файла относительно папки data игры: «scena_us/c0100.bin», «visual_us/c_plac00.itp».
+/// Так структура папок в проекте и в результате всегда повторяет data игры.
 fn data_rel(f: &Path, game_dir: &Path) -> PathBuf {
 	let rel = f.strip_prefix(game_dir).unwrap_or(f).to_path_buf();
 	let comps: Vec<_> = rel.components().collect();
@@ -176,6 +251,11 @@ fn data_rel(f: &Path, game_dir: &Path) -> PathBuf {
 	rel
 }
 
+/// Original game file for a file being built ("text_us/t_item._dt"): the source folder may be the game root, the data
+/// folder or the text_us folder itself. None if not found (built without comparing with the original).
+///
+/// Исходный файл игры для собираемого («text_us/t_item._dt»): папка «Откуда» может быть корнем игры,
+/// папкой data или самой папкой text_us. None — не нашёлся (собираем без сверки с оригиналом).
 fn game_file(o: &Options, rel: &Path) -> Option<PathBuf> {
 	let g = &o.game_dir;
 	if g.as_os_str().is_empty() {
@@ -197,6 +277,9 @@ fn read_text(path: &Path) -> Result<String, String> {
 
 #[derive(Default)]
 struct Manifest {
+	/// relative path (with '/') -> (hash, meta)
+	///
+	/// относительный путь (с '/') -> (hash, meta)
 	map: BTreeMap<String, (u64, String)>,
 }
 
@@ -291,6 +374,9 @@ enum Outcome {
 	Fail(String),
 }
 
+/// Writes through a temporary file next to it: the old file is replaced only by a finished new one.
+///
+/// Запись через временный файл рядом: старый файл заменяется только готовым новым.
 fn write_atomic(dst: &Path, data: &[u8]) -> std::io::Result<()> {
 	let mut name = dst.file_name().map(|n| n.to_os_string()).unwrap_or_default();
 	name.push(".part");
@@ -762,6 +848,9 @@ fn compile_run(o: &Options, sink: &dyn Sink) -> Summary {
 	summary
 }
 
+/// First folder of a path relative to base (lowercase); None if the file is directly in base.
+///
+/// Первая папка пути относительно base (нижний регистр); None — файл лежит прямо в base.
 fn top_dir(f: &Path, base: &Path) -> Option<String> {
 	let rel = f.strip_prefix(base).ok()?;
 	let mut c = rel.components();
@@ -770,23 +859,58 @@ fn top_dir(f: &Path, base: &Path) -> Option<String> {
 	Some(first.as_os_str().to_string_lossy().to_lowercase())
 }
 
+/// Data folder of the game (or project): what is in it.
+///
+/// Папка data игры (или проекта): что в ней есть.
 #[derive(Clone, Debug, Default)]
 pub struct Ed7Folder {
+	/// key for Options::include / build_only (folder name, lowercase)
+	///
+	/// ключ для Options::include / build_only (имя папки, нижний регистр)
 	pub key: String,
 	pub name: String,
 	pub scenes: usize,
 	pub tables: usize,
 	pub textures: usize,
+	/// .itc sprites: a folder of PNG frames in the project
+	///
+	/// спрайты .itc: в проекте папка с кадрами PNG
 	pub sprites: usize,
+	/// tables in the .dt2 format (the others are ._dt)
+	///
+	/// из таблиц: в формате .dt2 (остальные ._dt)
 	pub dt2: usize,
+	/// tables with _us in the name (English) and the others, to show the language of a folder like monsnote
+	///
+	/// из таблиц: файлы с _us в имени (английские) и остальные, чтобы показать язык папки вроде monsnote
 	pub tables_us: usize,
+	/// files that are in the project as they are
+	///
+	/// файлы, которые лежат в проекте как есть
 	pub others: usize,
 	pub size: u64,
+	/// approximate size after decompiling: scenes in JSON ×4.3, tables in .xlsx ×1.3, textures in PNG ×1.5
+	/// (measured on Trails from Zero)
+	///
+	/// примерный размер после разборки: сцены в JSON ×4,3, таблицы в .xlsx ×1,3, текстуры в PNG ×1,5
+	/// (замерено на Trails from Zero)
 	pub unpacked: u64,
+	/// build: roughly how much building the changed files will write (back to the game file sizes)
+	///
+	/// сборка: сколько примерно запишет сборка изменённых файлов (обратно к размерам файлов игры)
 	pub out_size: u64,
+	/// build: files changed since decompiling (or new)
+	///
+	/// сборка: файлы, изменённые после декомпиляции (или новые)
 	pub changed: usize,
 }
 
+/// Sections of the "What to decompile" / "What to build" windows (in the same order as in the window). If the project
+/// folder has a folder with such a name, the project is laid out by section: "<project>\Text for translation\scena_us\…"
+/// instead of "<project>\scena_us\…".
+///
+/// Разделы окон «Что разбирать» / «Что собрать» (в том же порядке, что в окне). Если в папке проекта есть папка
+/// с таким именем, проект разложен по разделам: «<проект>\Текст для перевода\scena_us\…» вместо «<проект>\scena_us\…».
 pub const SECTIONS: [&str; 12] = [
 	"Text for translation",
 	"Interface and menus",
@@ -802,6 +926,9 @@ pub const SECTIONS: [&str; 12] = [
 	"Other",
 ];
 
+/// Section of a data folder by name (the English *_us one goes into the same section as the Japanese one): index in SECTIONS.
+///
+/// Раздел папки data по имени (английская *_us — в тот же раздел, что японская): номер в SECTIONS.
 pub fn section_of(folder: &str) -> usize {
 	match folder.to_lowercase().trim_end_matches("_us") {
 		"scena" | "text" | "story" | "monsnote" => 0,
@@ -819,12 +946,21 @@ pub fn section_of(folder: &str) -> usize {
 	}
 }
 
+/// The project folder has section folders.
+///
+/// В папке проекта есть папки разделов.
 pub fn uses_sections(proj: &Path) -> bool {
 	SECTIONS.iter().any(|s| proj.join(s).is_dir())
 }
 
+/// Where the project files are: right in the project folder or in section folders.
+///
+/// Где лежат файлы проекта: прямо в папке проекта или в папках разделов.
 pub struct Layout {
 	pub proj: PathBuf,
+	/// the project has at least one section folder
+	///
+	/// в проекте есть хотя бы одна папка раздела
 	pub sections: bool,
 }
 
@@ -833,6 +969,11 @@ impl Layout {
 		Layout { proj: proj.to_path_buf(), sections: SECTIONS.iter().any(|s| proj.join(s).is_dir()) }
 	}
 
+	/// Project file by its path without the section ("scena_us\c0100.json"). A folder that already is in some section
+	/// (or right in the project) stays there; a new one goes into its own section.
+	///
+	/// Файл проекта по пути без раздела («scena_us\c0100.json»). Папка, которая уже лежит в каком-то
+	/// разделе (или прямо в проекте), там и остаётся; новая — в свой раздел.
 	pub fn path(&self, rel: &Path) -> PathBuf {
 		if !self.sections {
 			return self.proj.join(rel);
@@ -847,6 +988,9 @@ impl Layout {
 		self.proj.join(SECTIONS[section_of(&first)]).join(rel)
 	}
 
+	/// Path of a project file without the project folder and the section.
+	///
+	/// Путь файла проекта без папки проекта и раздела.
 	pub fn logical(&self, f: &Path) -> PathBuf {
 		let rel = f.strip_prefix(&self.proj).unwrap_or(f);
 		if self.sections
@@ -857,6 +1001,9 @@ impl Layout {
 		rel.to_path_buf()
 	}
 
+	/// Game folders in the project (scena_us, text…): both right in the project and in section folders.
+	///
+	/// Папки игры в проекте (scena_us, text…): и прямо в проекте, и в папках разделов.
 	pub fn folders(&self) -> Vec<PathBuf> {
 		let mut v = Vec::new();
 		for d in subdirs(&self.proj) {
@@ -880,6 +1027,9 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 	v
 }
 
+/// Data folders of the game with dialogues, tables and textures.
+///
+/// Папки data игры с диалогами, таблицами и текстурами.
 pub fn scan_game_ed7(data: &Path) -> Vec<Ed7Folder> {
 	let mut out = Vec::new();
 	for d in subdirs(data) {
@@ -915,6 +1065,9 @@ pub fn scan_game_ed7(data: &Path) -> Vec<Ed7Folder> {
 	out
 }
 
+/// Project folders and how many files in them changed since decompiling.
+///
+/// Папки проекта и сколько файлов в них изменено после декомпиляции.
 pub fn scan_project_ed7(proj: &Path) -> Vec<Ed7Folder> {
 	let manifest = Manifest::load(proj);
 	let layout = Layout::new(proj);
@@ -981,10 +1134,16 @@ pub fn scan_project_ed7(proj: &Path) -> Vec<Ed7Folder> {
 	out
 }
 
+/// The disk is full (Windows: os error 112, Linux: 28).
+///
+/// Диск переполнен (Windows: os error 112, Linux: 28).
 pub(crate) fn disk_full(msg: &str) -> bool {
 	msg.contains("os error 112") || msg.contains("os error 28") || msg.to_lowercase().contains("no space left")
 }
 
+/// Writes to the log what is broken (the first 30) and what to do.
+///
+/// В журнал: что сломано (первые 30) и что делать.
 pub fn log_check(sink: &dyn Sink, found: &[String]) {
 	sink.log(&lformat!("✖ Сборка остановлена: в переводе сломаны служебные коды или подстановки — {}:", "✖ Build stopped: service codes or placeholders are broken in the translation: {}:", found.len()));
 	for f in found.iter().take(30) {
@@ -996,6 +1155,9 @@ pub fn log_check(sink: &dyn Sink, found: &[String]) {
 	sink.log(tr("  Исправьте их (подробно — во вкладке «Проверки» Сверки) или соберите всё равно.", "  Fix them (details are in the Checks tab of CrossbellCompare) or build anyway."));
 }
 
+/// Free space on the disk of a path (or of its nearest existing folder).
+///
+/// Свободное место на диске, где лежит путь (или его ближайшая существующая папка).
 pub fn free_space(path: &Path) -> Option<u64> {
 	let mut p = path.to_path_buf();
 	while !p.exists() {
@@ -1106,6 +1268,9 @@ fn mask_with_extension() {
 	assert!(m("face_c*,btlface0_c*", "btlface0_c0000.dds") && !m("face_c*", "noteface_c0000.dds"));
 	assert!(m("", "anything.bin"));
 }
+/// Passes the log on (to the window or the console) and keeps the lines, to save them to a file on errors.
+///
+/// Передаёт журнал дальше (в окно или консоль) и запоминает строки — чтобы при ошибках сохранить его в файл.
 struct Recorder<'a> {
 	inner: &'a dyn Sink,
 	lines: std::sync::Mutex<Vec<String>>,
@@ -1142,18 +1307,29 @@ fn with_run_log(action: &str, o: &Options, sink: &dyn Sink, run: impl FnOnce(&dy
 	s
 }
 
+/// After decompiling, removes empty section folders: the By section step creates all of them in advance (that is how
+/// decompiling knows to sort by section), while the files go into one or two. Folders with files are left alone.
+///
+/// После разборки — убрать пустые папки разделов: шаг «По разделам» создаёт их все заранее (по ним разборка
+/// понимает, что раскладывать по разделам), а файлы ложатся в одну-две. С файлами — не трогаются.
 fn drop_empty_sections(proj: &Path) {
 	for s in SECTIONS {
 		let _ = std::fs::remove_dir(proj.join(s));
 	}
 }
 
+/// Decompile, with a run log.
+///
+/// Декомпиляция (с журналом запуска).
 pub fn decompile(o: &Options, sink: &dyn Sink) -> Summary {
 	let r = with_run_log(tr("разборка", "decompile"), o, sink, |s| decompile_run(o, s));
 	drop_empty_sections(&o.proj_dir);
 	r
 }
 
+/// Build, with a run log.
+///
+/// Сборка (с журналом запуска).
 pub fn compile(o: &Options, sink: &dyn Sink) -> Summary {
 	with_run_log(tr("сборка", "build"), o, sink, |s| compile_run(o, s))
 }

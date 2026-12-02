@@ -1,3 +1,7 @@
+//! .itp textures (ITP32, BC7 compression) <-> PNG.
+//!
+//! Текстуры .itp (ITP32, сжатие BC7) <-> PNG.
+
 #[allow(unused_imports)]
 use crate::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -10,9 +14,15 @@ pub struct Decoded {
 	pub width: usize,
 	pub height: usize,
 	pub mips: usize,
+	/// old format: without edits the file stays as in the game; an edited one is written as ITP32
+	///
+	/// старый формат: без правок файл остаётся как в игре, при правке записывается как ITP32
 	pub old: bool,
 }
 
+/// Lossless PNG with light compression: about 27 times faster than the default, the file is about 20% larger.
+///
+/// PNG без потерь, слабое сжатие: в ~27 раз быстрее стандартного, файл больше на ~20%.
 pub fn to_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
 	use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 	use image::ImageEncoder;
@@ -57,6 +67,11 @@ pub fn decompile(data: &[u8]) -> Result<Decoded, String> {
 	Ok(Decoded { png: to_png(&img)?, width: itp.width, height: itp.height, mips: itp.levels().saturating_sub(1), old: false })
 }
 
+/// ITP -> DDS: the same BC7 blocks and mip levels under a DDS header (DX10, BC7_UNORM), with no re-encoding or loss.
+/// In `Decoded`, the `png` field holds the .dds bytes here.
+///
+/// ITP -> DDS: те же блоки BC7 и mip-уровни под заголовком DDS (DX10, BC7_UNORM) — без перекодирования и потерь.
+/// В `Decoded` поле `png` здесь — байты .dds.
 pub fn to_dds(data: &[u8]) -> Result<Decoded, String> {
 	if !data.starts_with(b"ITP\xFF") {
 		return Err(tr("старый формат ITP (с палитрой) не поддерживается", "the old ITP format (with a palette) is not supported").into());
@@ -112,6 +127,11 @@ pub fn to_dds(data: &[u8]) -> Result<Decoded, String> {
 	Ok(Decoded { png: d, width: itp.width, height: itp.height, mips: itp.levels().saturating_sub(1), old: false })
 }
 
+/// DDS -> ITP. BC7 (as `to_dds` writes it): the blocks and mip levels are moved as they are; another format (the DDS
+/// was saved by an editor as BC3, RGBA…) is decoded and compressed again, like a PNG.
+///
+/// DDS -> ITP. BC7 (как пишет `to_dds`) — блоки и mip-уровни переносятся как есть; другой формат (DDS сохранили
+/// в редакторе как BC3, RGBA…) — раскодируется и сжимается заново, как PNG.
 pub fn compile_dds(dds: &[u8], mips: usize, expect: Option<(usize, usize)>) -> Result<(Vec<u8>, Option<String>), String> {
 	let u = |o: usize| dds.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
 	if !dds.starts_with(b"DDS ") || dds.len() < 148 {
@@ -140,6 +160,11 @@ pub fn compile_dds(dds: &[u8], mips: usize, expect: Option<(usize, usize)>) -> R
 	compile(&png, mips, expect)
 }
 
+/// BC7 settings: opaque_very_fast without alpha, alpha_very_fast with it.
+/// Measured on 104 textures: 3 times faster than alpha_fast, PSNR 57 dB instead of 59 (no visible difference).
+///
+/// Настройка сжатия BC7: без прозрачности — opaque_very_fast, с прозрачностью — alpha_very_fast.
+/// Замер на 104 текстурах: в 3 раза быстрее alpha_fast, PSNR 57 дБ вместо 59 (разницы на глаз нет).
 pub fn bc7_settings(rgba: &[u8]) -> block_compression::BC7Settings {
 	use block_compression::BC7Settings;
 	if rgba.chunks_exact(4).all(|p| p[3] == 255) { BC7Settings::opaque_very_fast() } else { BC7Settings::alpha_very_fast() }
@@ -154,6 +179,9 @@ fn encode_level(img: &RgbaImage) -> Vec<u128> {
 	blocks.chunks_exact(16).map(|a| u128::from_le_bytes(a.try_into().unwrap())).collect()
 }
 
+/// PNG -> ITP. `mips` is how many smaller copies (mip levels) the original had.
+///
+/// PNG -> ITP. `mips` — сколько уменьшенных копий (mip-уровней) было в оригинале.
 pub fn compile(png: &[u8], mips: usize, expect: Option<(usize, usize)>) -> Result<(Vec<u8>, Option<String>), String> {
 	let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
 		.map_err(|e| lformat!("не удалось прочитать PNG: {e}", "could not read the PNG: {e}"))?
@@ -179,6 +207,9 @@ pub fn compile(png: &[u8], mips: usize, expect: Option<(usize, usize)>) -> Resul
 	Ok((data, warn))
 }
 
+/// Frame of an .itc sprite to PNG. The palette is the frame's own or shared by the whole file.
+///
+/// Кадр спрайта .itc в PNG. Палитра — своя или общая для всего файла.
 fn itc_frame(data: &[u8], shared: Option<&[image::Rgba<u8>]>) -> Result<RgbaImage, String> {
 	if data.starts_with(b"ITP\xFF") {
 		if let Some((w, h, _, px)) = read_bgra(data)? {
@@ -200,11 +231,17 @@ fn itc_frame(data: &[u8], shared: Option<&[image::Rgba<u8>]>) -> Result<RgbaImag
 	Ok(itp.to_rgba())
 }
 
+/// .itc -> PNG of each frame in order.
+///
+/// .itc -> PNG каждого кадра по порядку.
 pub fn itc_decode(data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
 	let itc = cradle::itc::read(data).map_err(|e| lformat!("не удалось прочитать ITC: {e}", "can't read the ITC: {e}"))?;
 	itc.content.iter().map(|c| to_png(&itc_frame(c, itc.palette.as_deref())?)).collect()
 }
 
+/// Replaces the changed frames in an .itc; offsets and everything else stay as in the game file.
+///
+/// Заменить в .itc изменённые кадры; смещения и всё остальное остаётся как в файле игры.
 pub fn itc_replace(orig: &[u8], edited: &[(usize, Vec<u8>)]) -> Result<Vec<u8>, String> {
 	let mut itc = cradle::itc::read(orig).map_err(|e| lformat!("не удалось прочитать ITC игры: {e}", "can't read the game's ITC: {e}"))?;
 	for (i, png) in edited {

@@ -1,4 +1,10 @@
 #![allow(dead_code)]
+//! The "What to decompile" and "What to build" windows: a list with checkboxes by section.
+//! The data folders of the game or a translation mod (scena_us, text_us…) or the project folders.
+//!
+//! Окна «Что разбирать» и «Что собрать»: список с галочками по разделам.
+//! CrossbellTool: папки data игры или русификатора (scena_us, text_us…) или папки проекта.
+
 #[allow(unused_imports)]
 use crossbell_tool::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -39,8 +45,16 @@ const G_SOUND: usize = 9;
 const G_VIDEO: usize = 10;
 const G_OTHER: usize = 11;
 
+/// Sections with pictures that may have lettering (for the Text+textures button).
+///
+/// Разделы с картинками, где бывают надписи (для кнопки «Текст+текстуры»).
 const TEXT_PICS: [usize; 6] = [G_TEXT, G_UI, G_MINI, G_ART, G_FACE, G_BATTLE];
 
+/// Section of a data folder by name (the English *_us folder goes into the same section as the Japanese one);
+/// the same sections are used for the section folders in the project (jobs::SECTIONS).
+///
+/// Раздел папки data Zero / Azure по имени (английская папка *_us — в тот же раздел, что японская);
+/// те же разделы — папки разделов в проекте (jobs::SECTIONS).
 fn group_of(key: &str, text: bool) -> usize {
 	if text { G_TEXT } else { crossbell_tool::crossbell::jobs::section_of(key) }
 }
@@ -66,13 +80,25 @@ pub struct Item {
 	pub right: String,
 	pub right_ok: bool,
 	pub group: usize,
+	/// there are pictures or sprites (for the File format step)
+	///
+	/// есть картинки или спрайты (для шага «Формат файлов»)
 	pub pics: bool,
 	pub on: bool,
 	pub size: u64,
+	/// approximate size after decompiling (0: unknown)
+	///
+	/// примерный размер после разборки (0 — неизвестно)
 	pub unpacked: u64,
 	pub changed: usize,
+	/// build: what will be written (the folder itself) and how much
+	///
+	/// сборка: что запишется — сама папка, и сколько
 	pub out_key: String,
 	pub out_size: u64,
+	/// size of the whole mod (not used)
+	///
+	/// размер всего мода (не используется)
 	pub mod_size: u64,
 }
 
@@ -82,6 +108,11 @@ pub enum Event {
 	Done,
 }
 
+/// Decompile speed on this computer, in bytes of unpacked files per second (0: not measured yet).
+/// Measured after a decompile longer than 30 s and kept in the program's .ini.
+///
+/// Скорость разборки на этом компьютере — байт разобранных файлов в секунду (0 — ещё не замеряли).
+/// Замеряется после разборки (дольше 30 с), хранится в .ini программы.
 static SPEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn speed() -> f64 {
@@ -92,6 +123,9 @@ pub fn set_speed(v: f64) {
 	SPEED.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The same for building: bytes written per second.
+///
+/// То же для сборки — байт записанного в секунду.
 static BUILD_SPEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn build_speed() -> f64 {
@@ -102,6 +136,9 @@ pub fn set_build_speed(v: f64) {
 	BUILD_SPEED.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// "≈ 25 min", "≈ 1 h 40 min", "less than a minute"
+///
+/// «≈ 25 мин», «≈ 1 ч 40 мин», «меньше минуты»
 pub fn fmt_time(secs: f64) -> String {
 	let m = (secs / 60.0).round() as u64;
 	if m < 1 {
@@ -115,17 +152,47 @@ pub fn fmt_time(secs: f64) -> String {
 
 pub struct Picker {
 	pub mode: Mode,
+	/// game folder (decompile) or project folder (build)
+	///
+	/// папка игры (разбор) или папка проекта (сборка)
 	pub dir: String,
 	pub items: Vec<Item>,
+	/// start right after Done / Build
+	///
+	/// после «Готово»/«Собрать» сразу запустить
 	pub then_start: bool,
+	/// building as one mod (for the hint at the bottom)
+	///
+	/// сборка одним модом (для подсказки внизу)
 	pub mod_mode: bool,
 	pending: Option<Arc<Mutex<Option<Vec<Item>>>>>,
+	/// decompile: textures to .dds (otherwise .png), chosen on the second step if textures are ticked
+	///
+	/// разборка: текстуры в .dds (иначе .png) — выбирается на втором шаге, если отмечены текстуры
 	pub tex_dds: bool,
+	/// decompile: tables to .json (otherwise .xlsx)
+	///
+	/// разборка: таблицы в .json (иначе .xlsx)
 	pub tables_json: bool,
+	/// decompile: whether to put files without text (models, map scenes, sounds) into the project
+	///
+	/// разборка: класть ли файлы без перевода (модели, сцены карт, звуки)
 	pub other_files: bool,
+	/// decompile: a file that can't be decompiled goes into the folder as it is (otherwise it is skipped)
+	///
+	/// разборка: файл не разобрался — в папку как есть (иначе пропустить)
 	pub keep_failed: bool,
+	/// decompile: 0 list, 1 file format, 2 folder structure
+	///
+	/// разборка: 0 — список, 1 — формат файлов, 2 — структура папок
 	page: u8,
+	/// decompile: sort into section folders (the Folder structure step); the window opens with what the project already has
+	///
+	/// разборка: раскладывать по папкам разделов (шаг «Структура папок»); окно открывается с тем, что уже в проекте
 	pub sections: bool,
+	/// project folder, for the preview on the Folder structure step
+	///
+	/// папка проекта — для предпросмотра на шаге «Структура папок»
 	pub proj: String,
 }
 
@@ -153,6 +220,9 @@ pub fn fmt_size(b: u64) -> String {
 	}
 }
 
+/// The data folders (game) or the project folders.
+///
+/// Папки data (игра) или папки проекта.
 fn folder_items(v: Vec<crossbell_tool::crossbell::jobs::Ed7Folder>, mode: Mode) -> Vec<Item> {
 	let keys: std::collections::HashSet<String> = v.iter().map(|f| f.key.clone()).collect();
 	let decomp = mode == Mode::Decompile;
@@ -207,6 +277,11 @@ fn folder_items(v: Vec<crossbell_tool::crossbell::jobs::Ed7Folder>, mode: Mode) 
 }
 
 impl Picker {
+	/// Lines of the Folder structure preview: the ticked data folders right in the project or in section folders;
+	/// folders that already exist in the project are marked "already there".
+	///
+	/// Строки предпросмотра «Структура папок»: отмеченные папки data — прямо в проекте или в папках разделов;
+	/// папки, которые уже есть в проекте, подписаны «уже есть».
 	fn tree_lines(&self) -> Vec<TreeLine> {
 		use crossbell_tool::crossbell::jobs as cj;
 		let proj = std::path::Path::new(self.proj.trim());
@@ -238,6 +313,9 @@ impl Picker {
 		out
 	}
 
+	/// What is ticked for decompiling: (textures, tables).
+	///
+	/// Что отмечено для разборки: (текстуры, таблицы).
 	fn fmt_kinds(&self) -> (bool, bool) {
 		(self.items.iter().any(|i| i.on && i.pics), false)
 	}
@@ -246,12 +324,18 @@ impl Picker {
 		tr("Формат файлов", "File format")
 	}
 
+	/// Opens the window and starts scanning in the background.
+	///
+	/// Открыть окно и запустить сканирование в фоне.
 	pub fn open(mode: Mode, dir: &str, then_start: bool, ctx: &egui::Context) -> Picker {
 		let mut p = Picker { mode, dir: dir.to_string(), items: Vec::new(), then_start, mod_mode: false, pending: None, tex_dds: false, tables_json: false, other_files: false, keep_failed: true, page: 0, sections: false, proj: String::new() };
 		p.rescan(ctx);
 		p
 	}
 
+	/// Opens the window with a known selection (without scanning).
+	///
+	/// Открыть с уже известным выбором (без сканирования).
 	pub fn with_items(mode: Mode, dir: &str, items: Vec<Item>, then_start: bool) -> Picker {
 		Picker { mode, dir: dir.to_string(), items, then_start, mod_mode: false, pending: None, tex_dds: false, tables_json: false, other_files: false, keep_failed: true, page: 0, sections: false, proj: String::new() }
 	}
@@ -285,11 +369,17 @@ impl Picker {
 		}
 	}
 
+	/// Scanning finished and there is nothing to show.
+	///
+	/// Сканирование закончилось, а показывать нечего.
 	pub fn empty(&mut self) -> bool {
 		self.poll();
 		!self.scanning() && self.items.is_empty()
 	}
 
+	/// Build: roughly how much will be written: the changed files of the ticked folders.
+	///
+	/// Сборка: сколько примерно запишется — изменённые файлы отмеченных папок.
 	pub fn out_estimate(&self) -> u64 {
 		self.items.iter().filter(|i| i.on).map(|i| i.out_size).sum()
 	}
@@ -298,6 +388,9 @@ impl Picker {
 		self.items.iter().filter(|i| i.on).count()
 	}
 
+	/// Keys of the ticked items; None if everything is ticked.
+	///
+	/// Ключи отмеченного; None — отмечено всё.
 	pub fn selected_keys(items: &[Item]) -> Option<Vec<String>> {
 		if items.iter().all(|i| i.on) {
 			None
@@ -612,6 +705,9 @@ impl Picker {
 	}
 }
 
+/// File format card; true if it was clicked.
+///
+/// Карточка выбора формата; true — на неё нажали.
 #[allow(clippy::too_many_arguments)]
 fn fmt_card(ui: &mut egui::Ui, painter: &egui::Painter, p: &Pal, cr: Rect, id: (&str, usize), on: bool, title: &str, lines: &[&str; 2], line0: f32, step: f32) -> bool {
 	let resp = ui.interact(cr, ui.id().with(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -628,6 +724,9 @@ fn fmt_card(ui: &mut egui::Ui, painter: &egui::Painter, p: &Pal, cr: Rect, id: (
 	resp.clicked()
 }
 
+/// Checkbox: 0 empty, 1 ticked, 2 partly ticked.
+///
+/// Галочка: 0 — пусто, 1 — отмечено, 2 — частично.
 fn tri_box(ui: &egui::Ui, b: Rect, state: u8) {
 	tick_mark(ui.painter(), b, [0, 2, 1][state.min(2) as usize]);
 }

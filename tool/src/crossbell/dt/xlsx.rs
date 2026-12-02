@@ -1,3 +1,13 @@
+//! ._dt table <-> Excel workbook (.xlsx).
+//!
+//! The Text sheet: ID | Text (edited) | Original (for reference).
+//! The hidden _internal sheet: the file structure (data blocks and pointers).
+//!
+//! Таблица ._dt <-> книга Excel (.xlsx).
+//!
+//! Лист «Text»: ID | Текст (редактируется) | Оригинал (для справки).
+//! Скрытый лист «_internal»: структура файла (блоки данных и указатели).
+
 #[allow(unused_imports)]
 use crate::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -31,6 +41,9 @@ pub fn write(doc: &Doc, file_name: &str, format_name: &str) -> Result<Vec<u8>, S
 	write_raw(&rows, &data, file_name, format_name)
 }
 
+/// Writes a workbook: rows (ID, text, original) and service rows (fragment, continued?).
+///
+/// Записать книгу: строки (ID, текст, оригинал) и служебные строки (фрагмент, продолжение?).
 fn write_raw(rows: &[(String, String, String)], data: &[(String, bool)], file_name: &str, format_name: &str) -> Result<Vec<u8>, String> {
 	let e = |x: rust_xlsxwriter::XlsxError| lformat!("ошибка создания Excel: {x}", "Excel creation error: {x}");
 	let mut wb = Workbook::new();
@@ -92,6 +105,9 @@ fn cell_to_string(d: &calamine::Data) -> String {
 	}
 }
 
+/// Excel -> the table's text representation (which is then built into ._dt).
+///
+/// Excel -> текстовое представление таблицы (которое затем собирается в ._dt).
 pub fn to_table_text(data: &[u8]) -> Result<String, String> {
 	use calamine::{Reader, Xlsx};
 	let mut wb: Xlsx<_> = calamine::open_workbook_from_rs(std::io::Cursor::new(data.to_vec()))

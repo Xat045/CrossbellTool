@@ -1,3 +1,7 @@
+//! .dds textures (BC1/BC2/BC3/BC7 and uncompressed RGBA) <-> PNG.
+//!
+//! Текстуры .dds (BC1/BC2/BC3/BC7 и несжатые RGBA) <-> PNG.
+
 #[allow(unused_imports)]
 use crate::{leprintln, lformat, lprintln};
 #[allow(unused_imports)]
@@ -84,6 +88,9 @@ fn level_size(fmt: Fmt, w: u32, h: u32) -> usize {
 	}
 }
 
+/// Whether this texture can be converted to PNG and back.
+///
+/// Можно ли перевести эту текстуру в PNG и обратно.
 pub fn supported(d: &[u8]) -> bool {
 	info(d).is_ok()
 }
@@ -131,6 +138,9 @@ fn encode_level(img: &RgbaImage, fmt: Fmt) -> Vec<u8> {
 	}
 }
 
+/// PNG + the original DDS -> a new DDS in the same format (with mip levels, as in the original).
+///
+/// PNG + исходный DDS -> новый DDS того же формата (с mip-уровнями, как в оригинале).
 pub fn compile(png: &[u8], orig: &[u8]) -> Result<(Vec<u8>, Option<String>), String> {
 	let i = info(orig)?;
 	let img = image::load_from_memory_with_format(png, image::ImageFormat::Png).map_err(|e| lformat!("не удалось прочитать PNG: {e}", "could not read the PNG: {e}"))?.to_rgba8();
