@@ -6,14 +6,15 @@ use std::collections::HashMap;
 
 use super::compare::Data;
 
-pub const CAT_KEYS: [&str; 3] = ["\u{0421}\u{043b}\u{0443}\u{0436}\u{0435}\u{0431}\u{043d}\u{044b}\u{0435} \u{043a}\u{043e}\u{0434}\u{044b}", "\u{041d}\u{0435} \u{043f}\u{0435}\u{0440}\u{0435}\u{0432}\u{0435}\u{0434}\u{0435}\u{043d}\u{043e}", "\u{041f}\u{043e}\u{0434}\u{0441}\u{0442}\u{0430}\u{043d}\u{043e}\u{0432}\u{043a}\u{0438}"];
+pub const CAT_KEYS: [&str; 4] = ["\u{0421}\u{043b}\u{0443}\u{0436}\u{0435}\u{0431}\u{043d}\u{044b}\u{0435} \u{043a}\u{043e}\u{0434}\u{044b}", "\u{041d}\u{0435} \u{043f}\u{0435}\u{0440}\u{0435}\u{0432}\u{0435}\u{0434}\u{0435}\u{043d}\u{043e}", "\u{041f}\u{043e}\u{0434}\u{0441}\u{0442}\u{0430}\u{043d}\u{043e}\u{0432}\u{043a}\u{0438}", "\u{041d}\u{0435}\u{0442} \u{043f}\u{0435}\u{0440}\u{0435}\u{0432}\u{043e}\u{0434}\u{0430}"];
 
-pub fn cats() -> [(&'static str, &'static str, u8); 3] {
+pub fn cats() -> [(&'static str, &'static str, u8); 4] {
 	[
 	(tr("Служебные коды", "Service codes"), tr("Цвет <C…>/</C>, коды {11}{…}, {16}, {7}, теги <K>, <E…>, <B>… не совпадают с оригиналом. И сломанный перенос: \\ без n.", "Color <C…>/</C>, codes {11}{…}, {16}, {7}, tags <K>, <E…>, <B>… don't match the original. Also a broken line break: \\ without n."), 0),
 	(tr("Не переведено", "Not translated"), tr("Реплика сцены осталась без перевода целиком или частично (английский или японский текст). Для пары японский и английский ищется японский текст в английских файлах. Таблицы и интерфейс не проверяются. Одинаковые тексты собраны в одну строку, в скобках — сколько раз.", "A scene line is left untranslated, fully or partly (English or Japanese text). For a Japanese and English pair, Japanese text is searched for in the English files. Tables and the interface are not checked. Identical texts are collected in one line, with the count in brackets."), 1),
 	(tr("Подстановки", "Placeholders"), tr("%d, %s, %.1f… — места, куда игра подставляет число или имя: в переводе их не столько же, сколько в оригинале. Игра покажет не то или упадёт.", "%d, %s, %.1f… are places where the game inserts a number or a name: the translation does not have as many as the original. The game will show the wrong thing or crash."), 0),
-]
+	(tr("Нет перевода", "No translation"), tr("Строка есть в оригинале (английском или японском), а в русских файлах её нет — в Сверке справа «— пусто —». Проверяются и таблицы. Нет всего файла — одна строка на файл.", "The line is in the original (English or Japanese) but not in the translated files — Compare shows «— empty —» on the right. Tables are checked too. A whole missing file is one line per file."), 1),
+	]
 }
 
 pub fn cat_desc(i: usize) -> &'static str {
@@ -27,6 +28,7 @@ pub fn cat_desc(i: usize) -> &'static str {
 pub const CAT_CODES: usize = 0;
 pub const CAT_UNTR: usize = 1;
 pub const CAT_FMT: usize = 2;
+pub const CAT_MISS: usize = 3;
 
 pub const NO_PAIR: usize = usize::MAX;
 
@@ -347,6 +349,32 @@ pub fn run(d: &Data) -> Report {
 	let target = target_lang(d);
 	for w in &d.warnings {
 		r.findings.push(Finding { cat: CAT_CODES, pair: NO_PAIR, what: w.clone() });
+	}
+	if d.pairs.iter().any(|p| p.ru.is_some()) {
+		let mut by_file: HashMap<&str, (usize, usize, usize)> = HashMap::new();
+		for (i, p) in d.pairs.iter().enumerate() {
+			let e = by_file.entry(p.file.as_str()).or_insert((i, 0, 0));
+			e.1 += 1;
+			e.2 += usize::from(p.ru.is_some());
+		}
+		for (i, p) in d.pairs.iter().enumerate() {
+			let Some(en) = &p.en else { continue };
+			if p.ru.is_some() || p.service {
+				continue;
+			}
+			let es = strip(&en.text);
+			if latin_words(&es).is_empty() && !has_jp(&es) {
+				continue;
+			}
+			let (first, n, with_ru) = by_file[p.file.as_str()];
+			if with_ru == 0 {
+				if i == first {
+					r.findings.push(Finding { cat: CAT_MISS, pair: i, what: lformat!("в русском нет всего файла ({n} строк)", "the whole file is missing in Russian ({n} lines)") });
+				}
+				continue;
+			}
+			r.findings.push(Finding { cat: CAT_MISS, pair: i, what: String::new() });
+		}
 	}
 	for (i, p) in d.pairs.iter().enumerate() {
 		let (Some(en), Some(ru)) = (&p.en, &p.ru) else { continue };

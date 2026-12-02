@@ -83,6 +83,7 @@ pub trait Sink: Sync {
 	fn progress(&self, done: usize, total: usize);
 	fn cancelled(&self) -> bool { false }
 	fn current(&self, _name: &str) {}
+	fn file_time(&self, _name: &str, _d: std::time::Duration) {}
 }
 
 #[derive(Default, Debug)]
@@ -255,8 +256,10 @@ where
 				let Some(t) = tasks.get(i) else { break };
 				let name = rel_key(&t.rel);
 				sink.current(&name);
+				let t0 = std::time::Instant::now();
 				let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(t)))
 					.unwrap_or_else(|_| Outcome::Fail(tr("внутренняя ошибка программы (panic)", "internal program error (panic)").into()));
+				sink.file_time(&name, t0.elapsed());
 				{
 					let mut sm = summary.lock().unwrap();
 					match &out {
@@ -320,7 +323,7 @@ fn report(sink: &dyn Sink, what: &str, s: &Summary) {
 	));
 }
 
-pub fn decompile(o: &Options, sink: &dyn Sink) -> Summary {
+fn decompile_run(o: &Options, sink: &dyn Sink) -> Summary {
 	let kinds = kinds_enabled(o);
 	if kinds.is_empty() {
 		sink.log(tr("Не выбран ни один тип файлов.", "No file type selected."));
@@ -527,7 +530,7 @@ pub fn decompile(o: &Options, sink: &dyn Sink) -> Summary {
 	summary
 }
 
-pub fn compile(o: &Options, sink: &dyn Sink) -> Summary {
+fn compile_run(o: &Options, sink: &dyn Sink) -> Summary {
 	let kinds = kinds_enabled(o);
 	if kinds.is_empty() {
 		sink.log(tr("Не выбран ни один тип файлов.", "No file type selected."));
@@ -1102,4 +1105,55 @@ fn mask_with_extension() {
 	assert!(m("c01*", "c0100.dat") && !m("c01*", "c0200.dat"));
 	assert!(m("face_c*,btlface0_c*", "btlface0_c0000.dds") && !m("face_c*", "noteface_c0000.dds"));
 	assert!(m("", "anything.bin"));
+}
+struct Recorder<'a> {
+	inner: &'a dyn Sink,
+	lines: std::sync::Mutex<Vec<String>>,
+	times: std::sync::Mutex<Vec<(String, std::time::Duration)>>,
+}
+
+impl Sink for Recorder<'_> {
+	fn log(&self, s: &str) {
+		self.lines.lock().unwrap().push(s.to_string());
+		self.inner.log(s)
+	}
+	fn progress(&self, done: usize, total: usize) {
+		self.inner.progress(done, total)
+	}
+	fn cancelled(&self) -> bool {
+		self.inner.cancelled()
+	}
+	fn current(&self, name: &str) {
+		self.inner.current(name)
+	}
+	fn file_time(&self, name: &str, d: std::time::Duration) {
+		self.times.lock().unwrap().push((name.to_string(), d));
+		self.inner.file_time(name, d)
+	}
+}
+
+fn with_run_log(action: &str, o: &Options, sink: &dyn Sink, run: impl FnOnce(&dyn Sink) -> Summary) -> Summary {
+	let rec = Recorder { inner: sink, lines: std::sync::Mutex::new(Vec::new()), times: std::sync::Mutex::new(Vec::new()) };
+	let started = std::time::Instant::now();
+	let s = run(&rec);
+	let lines = rec.lines.into_inner().unwrap_or_default();
+	let times = rec.times.into_inner().unwrap_or_default();
+	let _ = crate::error_log::append_run("CrossbellTool", action, o.title.label(), &lines, &times, started.elapsed());
+	s
+}
+
+fn drop_empty_sections(proj: &Path) {
+	for s in SECTIONS {
+		let _ = std::fs::remove_dir(proj.join(s));
+	}
+}
+
+pub fn decompile(o: &Options, sink: &dyn Sink) -> Summary {
+	let r = with_run_log(tr("разборка", "decompile"), o, sink, |s| decompile_run(o, s));
+	drop_empty_sections(&o.proj_dir);
+	r
+}
+
+pub fn compile(o: &Options, sink: &dyn Sink) -> Summary {
+	with_run_log(tr("сборка", "build"), o, sink, |s| compile_run(o, s))
 }

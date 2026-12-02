@@ -32,7 +32,7 @@ WHAT IT DOES
   • Files from different games (for example, English Zero and Russian Azure): lines are not shown,
     and a warning appears instead; if the program is wrong, use 'Show anyway'.
   • Table lines are matched by file structure: the pairs are correct even if a Russian table has its lines
-    in a different order (as in Azure's t_quest). '- none -' means this language has no such line.
+    in a different order (as in Azure's t_quest). '— empty —' means this language has no such line.
   • Column language. If a folder has both English and Japanese text (the game folder or data with
     both scena and scena_us), the column header shows JP | EN buttons instead of a label: a click
     reloads that column in the chosen language (the second time from the cache, quickly). English is the

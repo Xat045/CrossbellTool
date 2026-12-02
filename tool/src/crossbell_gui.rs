@@ -163,6 +163,7 @@ struct App {
 	proj: String,
 	out: String,
 	mask: String,
+	mask_on: bool,
 	game_sel: usize,
 	mode: usize,
 	tab: usize,
@@ -223,6 +224,7 @@ impl App {
 			proj,
 			out,
 			mask: st.get_or("mask", "").to_string(),
+			mask_on: st.get_or("mask_on", "1") != "0",
 			game_sel,
 			mode: if st.get("what") == Some("all") { 1 } else { 0 },
 			tab: 0,
@@ -257,6 +259,7 @@ impl App {
 		let st = &mut self.settings;
 		st.set("game", &self.src);
 		st.set("mask", &self.mask);
+		st.set("mask_on", if self.mask_on { "1" } else { "0" });
 		st.set("page", if self.page == 1 { "1" } else { "0" });
 		st.set("tex_fmt", if self.tex_dds { "dds" } else { "png" });
 		st.set("other_files", if self.other_files { "1" } else { "0" });
@@ -356,7 +359,7 @@ impl App {
 			keep_failed: self.keep_failed,
 			tex_dds: self.tex_dds,
 			check: !self.skip_check,
-			mask: self.mask.trim().to_string(),
+			mask: if self.mask_on { self.mask.trim().to_string() } else { String::new() },
 			only_changed: true,
 			overwrite_edited: false,
 			include: self.sel_items().map(|v| v.iter().filter(|i| i.on).map(|i| i.key.clone()).collect()),
@@ -458,8 +461,14 @@ impl App {
 			self.dialog = Dialog::Ask(tr("Не удалось определить игру по папке игры.\nБудет Trails from Zero. Если это Trails to Azure — выберите игру в списке «Игра».\n\nПродолжить?", "Could not detect the game from the game folder.\nTrails from Zero will be used. If this is Trails to Azure, choose it in the 'Game' list.\n\nContinue?").into(), Action::Start(op));
 			return;
 		}
-		if o.proj_dir.as_os_str().is_empty() || (compile && o.out_dir.as_os_str().is_empty()) {
-			self.dialog = Dialog::Info(tr("Укажите папку для правки и папку для собранного.", "Choose the project folder and the output folder.").into());
+		let (no_proj, no_out) = (o.proj_dir.as_os_str().is_empty(), compile && o.out_dir.as_os_str().is_empty());
+		if no_proj || no_out {
+			let what = match (no_proj, no_out) {
+				(true, true) => tr("Укажите папку для правки и папку для собранного.", "Choose the project folder and the output folder."),
+				(true, false) => tr("Укажите папку для правки (куда разобрать файлы).", "Choose the project folder (where the files are decompiled)."),
+				_ => tr("Укажите папку для собранного (куда сложить готовые файлы).", "Choose the output folder (where the built files go)."),
+			};
+			self.dialog = Dialog::Info(what.into());
 			return;
 		}
 		if !confirmed {
@@ -607,10 +616,18 @@ impl App {
 
 	fn mask_field(&mut self, ui: &mut egui::Ui, p: &Pal, mr: Rect, busy: bool) {
 		let mut r = ui.new_child(egui::UiBuilder::new().max_rect(mr));
-		r.painter().rect(mr, 8, p.surface, Stroke::new(1.0, p.div), StrokeKind::Inside);
-		let mut cr = r.new_child(egui::UiBuilder::new().max_rect(mr.shrink2(Vec2::new(12.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+		r.painter().rect(mr, 8, p.surface, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
+		let mut cr = r.new_child(egui::UiBuilder::new().max_rect(mr.shrink2(Vec2::new(10.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+		let mut on = self.mask_on;
+		if checkbox(&mut cr, p, &mut on, "", 16.0, f_body(13.0)).on_hover_text(if on { tr("Маска включена — снять: все файлы", "The mask is on; untick for all files") } else { tr("Маска выключена — все файлы; поставить: только файлы по маске", "The mask is off: all files; tick for only the files that match the mask") }).changed() && !busy {
+			self.mask_on = on;
+			self.save_settings();
+		}
+		if !self.mask_on {
+			cr.visuals_mut().override_text_color = Some(p.muted);
+		}
 		let resp = cr
-			.add(egui::TextEdit::singleline(&mut self.mask).frame(false).font(f_body(13.0)).desired_width(mr.width() - 24.0).interactive(!busy).hint_text(tr("все файлы", "all files")).margin(egui::Margin::ZERO))
+			.add(egui::TextEdit::singleline(&mut self.mask).frame(false).font(f_body(13.0)).desired_width(mr.width() - 52.0).interactive(!busy && self.mask_on).hint_text(tr("все файлы", "all files")).margin(egui::Margin::ZERO))
 			.on_hover_text(tr("Только эти файлы, через запятую: c0100, t_town, c01*\nПусто — все файлы", "Only these files, comma-separated: c0100, t_town, c01*\nEmpty means all files"));
 		if resp.lost_focus() {
 			self.save_settings();
@@ -629,6 +646,14 @@ impl App {
 		y -= 8.0;
 		if page_tabs(ui, &p, x0, x1, y, &[tr("Разборка", "Decompile"), tr("Сборка", "Building")], &mut self.page) {
 			self.save_settings();
+		}
+		{
+			let mut r = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(x0, y - 2.0), Vec2::new(w, 30.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+			if theme_button(&mut r, &p, 26.0).clicked() {
+				self.pal = Pal::get(!self.pal.dark);
+				apply_visuals(ctx, &self.pal);
+				self.save_settings();
+			}
 		}
 		y += 34.0 + 12.0;
 		let label_h = 16.0;
@@ -742,9 +767,17 @@ impl App {
 				}
 			y += label_h + 5.0 + 36.0 + 12.0;
 
-			caption(ui, x0, y, tr("Маска файлов", "File mask"), p.muted);
+			let c4 = 170.0;
+			let c2 = w - c4 - 14.0;
+			caption(ui, x0, y, tr("Как собирать", "How to build"), p.muted);
+			caption(ui, x0 + c2 + 14.0, y, tr("Маска файлов", "File mask"), p.muted);
 			let fy = y + label_h + 5.0;
-			self.mask_field(ui, &p, Rect::from_min_size(Pos2::new(x0, fy), Vec2::new(w, 36.0)), busy);
+			{
+				let rr = Rect::from_min_size(Pos2::new(x0, fy), Vec2::new(c2, 36.0));
+				ui.painter().rect(rr, 8, Color32::TRANSPARENT, Stroke::new(1.0_f32, p.div2), StrokeKind::Inside);
+				ui.painter().text(Pos2::new(rr.min.x + 14.0, rr.center().y), Align2::LEFT_CENTER, tr("Изменённые файлы игры (.bin, ._dt, .itp)", "Changed game files (.bin, ._dt, .itp)"), f_body(13.5), p.muted);
+			}
+			self.mask_field(ui, &p, Rect::from_min_size(Pos2::new(x0 + c2 + 14.0, fy), Vec2::new(c4, 36.0)), busy);
 			y = fy + 36.0 + 18.0;
 			let title = if self.op == Some(Op::Compile) { tr("Сборка…", "Building…") } else { tr("Собрать", "Build") };
 			if action_button(ui, &p, Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, bh)), "build", "package", title, tr("Проект → изменённые файлы игры (.bin, ._dt, .itp)", "Project → changed game files (.bin, ._dt, .itp)"), busy, self.op == Some(Op::Compile), prog) {
@@ -852,11 +885,6 @@ impl App {
 				self.status = tr("Готов к работе", "Ready").into();
 			}
 		}
-		if theme_button(&mut r, &p, 26.0).clicked() {
-			self.pal = Pal::get(!self.pal.dark);
-			apply_visuals(ctx, &self.pal);
-			self.save_settings();
-		}
 	}
 
 	fn help(&self, ui: &mut egui::Ui, p: &Pal) {
@@ -893,7 +921,7 @@ impl App {
 				let g = ui.fonts(|f| f.layout_job(job));
 				ui.painter().galley(Pos2::new(cr.min.x + 14.0, cr.min.y + 38.0), g, p.text);
 			}
-		});
+		}).middle_scroll(&c);
 	}
 
 	fn log_view(&mut self, ui: &mut egui::Ui, p: &Pal) {
@@ -922,7 +950,7 @@ impl App {
 				};
 				paint_text_clipped(ui, Rect::from_min_max(Pos2::new(rr.min.x + 72.0, rr.min.y), rr.max), &l.text, f_mono(12.5), col, Align2::LEFT_CENTER);
 			}
-		});
+		}).middle_scroll(&c);
 		if n == 0 {
 			ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Журнал пуст — запустите декомпиляцию или сборку", "The log is empty: run a decompile or a build"), f_body(13.0), p.muted);
 		}

@@ -262,7 +262,7 @@ impl Buttons {
 	fn load_set(&mut self, d: &Path, azure: bool, pack: Option<&str>) {
 		let rd = |name: &str| -> Option<Vec<u8>> {
 			match pack {
-				Some(g) => pack::get(&format!("{g}/{name}")).or_else(|| pack::get(name)).map(|b| b.to_vec()),
+				Some(g) => pack::get(&format!("{g}/{name}")).or_else(|| pack::get(name)),
 				None => std::fs::read(d.join(name)).or_else(|_| std::fs::read(d.parent().unwrap_or(d).join(name))).ok(),
 			}
 		};

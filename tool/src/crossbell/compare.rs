@@ -94,6 +94,9 @@ pub fn clean(s: &str, keep_newlines: bool) -> String {
 					out.push(c);
 				}
 			}
+			'#' if ed7().is_some() && chars.peek() == Some(&'N') => {
+				chars.next();
+			}
 			'\n' => out.push(if keep_newlines { '\n' } else { ' ' }),
 			'\r' => {}
 			'㈱' if ed7().is_some() => out.push('♥'),
@@ -913,6 +916,29 @@ fn en_terms(s: &str) -> Vec<String> {
 		.collect()
 }
 
+fn jp_terms(s: &str) -> Vec<String> {
+	s.split([',', ';', '/', '|', '\n', '、'])
+		.map(|t| fold(&t.split(['(', '（', '[']).next().unwrap_or("").trim().to_lowercase()))
+		.filter(|t| is_jp(t))
+		.collect()
+}
+
+fn has_jp_at(text: &[char], w: &[char]) -> bool {
+	let kata = |c: Option<&char>| c.is_some_and(|&c| matches!(c, '\u{30a1}'..='\u{30fa}' | 'ー'));
+	if w.is_empty() || w.len() > text.len() {
+		return false;
+	}
+	(0..=text.len() - w.len()).any(|i| {
+		text[i..i + w.len()] == *w
+			&& !(kata(w.first()) && i > 0 && kata(text.get(i - 1)))
+			&& !(kata(w.last()) && kata(text.get(i + w.len())))
+	})
+}
+
+fn is_jp(s: &str) -> bool {
+	s.chars().any(|c| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'))
+}
+
 fn push(out: &mut Vec<DictEntry>, en: &[String], ru: &str) {
 	let mut terms = ru_terms(ru);
 	for t in ru.split([',', ';', '/', '|']).map(|t| fold(&t.trim().to_lowercase())) {
@@ -952,20 +978,24 @@ pub fn load_dict(path: &Path) -> Result<Vec<DictEntry>, String> {
 						if let (true, serde_json::Value::String(s)) = (en_field, x) {
 							sib.extend(en_terms(s));
 						}
+						if let (true, serde_json::Value::String(s)) = (["jp", "ja", "jpn", "japanese", "японский"].contains(&k.to_lowercase().as_str()), x) {
+							sib.extend(jp_terms(s));
+						}
 					}
 					for (k, x) in o {
 						let kl = k.to_lowercase();
-						if kl.starts_with('_') || kl.starts_with('#') || ["comment", "comments", "note", "notes", "коммент", "комментарий", "примечание"].contains(&kl.as_str()) {
+						let lang = ["jp", "ja", "jpn", "japanese", "японский", "fr", "de", "es", "it", "pt", "ko", "zh", "cn", "tw", "sc", "tc"].contains(&kl.as_str());
+						if lang || kl.starts_with('_') || kl.starts_with('#') || ["comment", "comments", "note", "notes", "коммент", "комментарий", "примечание"].contains(&kl.as_str()) {
 							continue;
 						}
 						let mut e = sib.clone();
 						let ke = en_terms(k);
-						let field = ["en", "ru", "eng", "rus", "english", "russian", "source", "target", "original", "translation", "term", "word", "note", "comment", "id", "key", "value"]
+						let field = ["en", "ru", "eng", "rus", "english", "russian", "source", "target", "original", "translation", "term", "word", "note", "comment", "id", "key", "value", "cases"]
 							.contains(&k.to_lowercase().as_str());
 						if !field {
 							e.extend(ke);
 						}
-						if is_cyr(k) {
+						if is_cyr(k) && !x.is_array() && !x.is_object() {
 							push(out, &e, k);
 						}
 						if x.is_string() && ["en", "eng", "english", "source", "original", "term", "word"].contains(&kl.as_str()) {
@@ -1024,6 +1054,7 @@ pub fn dict_from_books<'a>(books: impl IntoIterator<Item = (&'a str, &'a [u8])>)
 		let find = |f: &dyn Fn(&str) -> bool| rows[h].iter().position(|c| f(c));
 		let (Some(en), Some(ru)) = (find(&|c| c.contains("Английский") || c.contains("English")), find(&|c| c.starts_with("Русский") || c.starts_with("Итоговый вариант") || c.starts_with("Russian"))) else { continue };
 		let fin = find(&|c| c.contains("Финальный") || c.contains("Final"));
+		let jp = find(&|c| c.contains("Японск") || c.contains("Japanese"));
 		used += 1;
 		for r in &rows[h + 1..] {
 			let get = |i: usize| r.get(i).map(|s| s.as_str()).unwrap_or("");
@@ -1036,7 +1067,11 @@ pub fn dict_from_books<'a>(books: impl IntoIterator<Item = (&'a str, &'a [u8])>)
 				continue;
 			}
 			let e = e.split('[').next().unwrap_or("").replace('\n', ",");
-			push(&mut out, &en_terms(&e), &t.replace('\n', ","));
+			let mut src = en_terms(&e);
+			if let Some(j) = jp {
+				src.extend(jp_terms(get(j)));
+			}
+			push(&mut out, &src, &t.replace('\n', ","));
 		}
 	}
 	if used == 0 {
@@ -1209,6 +1244,7 @@ pub struct DictIndex {
 	pos: HashMap<String, usize>,
 	by_first: HashMap<String, Vec<usize>>,
 	always: Vec<usize>,
+	jp: HashMap<char, Vec<usize>>,
 }
 
 impl DictIndex {
@@ -1233,7 +1269,14 @@ impl DictIndex {
 		}
 		let mut by_first: HashMap<String, Vec<usize>> = HashMap::new();
 		let mut always = Vec::new();
+		let mut jp: HashMap<char, Vec<usize>> = HashMap::new();
 		for (k, (t, _)) in terms.iter().enumerate() {
+			if is_jp(t) {
+				if let Some(c) = t.chars().next() {
+					jp.entry(c).or_default().push(k);
+				}
+				continue;
+			}
 			let first = t.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
 			if first.is_empty() {
 				always.push(k);
@@ -1241,7 +1284,7 @@ impl DictIndex {
 				by_first.entry(first.to_string()).or_default().push(k);
 			}
 		}
-		DictIndex { terms, pos, by_first, always }
+		DictIndex { terms, pos, by_first, always, jp }
 	}
 
 	pub fn check(&self, en: &str, ru: &str) -> (bool, Vec<(String, Vec<String>)>) {
@@ -1258,13 +1301,21 @@ impl DictIndex {
 				}
 			}
 		}
+		if is_jp(&text) {
+			for c in text.chars() {
+				if let Some(v) = self.jp.get(&c) {
+					cand.extend(v);
+				}
+			}
+		}
 		cand.sort_unstable();
 		cand.dedup();
 		let mut any = false;
 		let mut failed = Vec::new();
 		for k in cand {
 			let (t, variants) = &self.terms[k];
-			if !has_word_at(&e, &t.chars().collect::<Vec<_>>(), true) {
+			let here = if is_jp(t) { has_jp_at(&e, &t.chars().collect::<Vec<_>>()) } else { has_word_at(&e, &t.chars().collect::<Vec<_>>(), true) };
+			if !here {
 				continue;
 			}
 			any = true;
@@ -1466,5 +1517,27 @@ mod tests {
 		let a = vec![it("a"), it("b"), it("c")];
 		let b = vec![it("a"), it("x"), it("b"), it("c")];
 		assert_eq!(align(&a, &b), vec![(Some(0), Some(0)), (None, Some(1)), (Some(1), Some(2)), (Some(2), Some(3))]);
+	}
+}
+
+#[cfg(test)]
+mod dict_jp {
+	use super::*;
+
+	#[test]
+	fn japanese_terms() {
+		assert_eq!(jp_terms("ロイド・バニングス (Roido baningusu)"), vec!["ロイド・バニングス".to_string()]);
+		let mut d = Vec::new();
+		let mut src = en_terms("Van");
+		src.extend(jp_terms("ヴァン"));
+		push(&mut d, &src, "Ван-Вана-Вану");
+		assert_eq!(dict_status("ヴァンが来た。", "Пришёл Ван.", &d), 1);
+		assert_eq!(dict_status("ヴァンさん！", "Господин Вэн!", &d), 2);
+		assert_eq!(dict_status("Van came.", "Пришёл Ван.", &d), 1);
+		assert_eq!(dict_status("誰も来ない。", "Никто не пришёл.", &d), 0);
+		let mut d2 = Vec::new();
+		push(&mut d2, &jp_terms("ベル"), "Белль");
+		assert_eq!(dict_status("クロスベルにいる。", "В Кроссбелле.", &d2), 0);
+		assert_eq!(dict_status("ベルが来た。", "Пришла Белль.", &d2), 1);
 	}
 }

@@ -15,6 +15,8 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 	("compare.rs", "Русский", "same"),
 	("compare.rs", "Итоговый вариант", "same"),
 	("compare.rs", "Финальный", "same"),
+	("compare.rs", "японский", "key of the Japanese text in the user's JSON dictionary"),
+	("compare.rs", "Японск", "column header recognised in the user's .xlsx dictionary"),
 ];
 
 const OK_BEFORE: &[&str] = &["tr(", "lformat!(", "lprintln!(", "leprintln!("];

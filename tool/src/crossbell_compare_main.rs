@@ -12,11 +12,10 @@ mod crossbell_buttons;
 fn main() {
 	// extra::init(); // проверка данных секретного окна при запуске — отключена, не удалять
 	let args: Vec<String> = std::env::args().skip(1).collect();
-	if args.len() == 3 && args[0] == "--pack" {
-		match crossbell_buttons::pack::build(args[1].as_ref(), args[2].as_ref()) {
-			Ok(n) if n > 0 => std::process::exit(0),
-			_ => std::process::exit(1),
-		}
+	if args.len() == 2 && args[0] == "--pack-check" {
+		let bad = crossbell_tool::pack::check(args[1].as_ref());
+		bad.iter().for_each(|b| println!("{b}"));
+		std::process::exit(i32::from(!bad.is_empty()));
 	}
 	crossbell_compare_gui::run_ed7_main();
 }

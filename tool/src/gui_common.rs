@@ -5,6 +5,7 @@ use crossbell_tool::{leprintln, lformat, lprintln};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub fn blurred_texture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<egui::TextureHandle> {
 	let img = image::load_from_memory(png).ok()?.to_rgba8();
@@ -28,6 +29,89 @@ pub fn picker_backdrops(ui: &Ui, rect: Rect, layers: &[(&egui::TextureHandle, f3
 		let veil = if light { 40.0 } else { 160.0 };
 		ui.painter().rect_filled(rect, 0, Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), (top * veil) as u8));
 	}
+}
+
+pub fn picker_bg(ui: &Ui, p: &Pal, full: Rect, covers: &[Option<egui::TextureHandle>], hovered: Option<usize>) -> (Rect, Rect) {
+	let fades: Vec<f32> = (0..covers.len()).map(|i| ui.ctx().animate_bool_with_time(egui::Id::new(("picker_bg", i)), hovered == Some(i) && covers[i].is_some(), 0.4)).collect();
+	let layers: Vec<(&egui::TextureHandle, f32)> = covers.iter().zip(&fades).filter_map(|(t, f)| t.as_ref().map(|t| (t, *f))).collect();
+	let fade = fades.iter().copied().fold(0.0f32, f32::max);
+	let head = Rect::from_min_size(full.min, Vec2::new(full.width(), 56.0));
+	let foot = Rect::from_min_max(Pos2::new(full.min.x, full.max.y - 72.0), full.max);
+	let tint = |c: Color32, a: f32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a as u8);
+	if fade > 0.0 {
+		picker_backdrops(ui, full, &layers, p.bg);
+		ui.painter().rect_filled(head, 0, tint(p.bg, fade * if p.dark { 200.0 } else { 110.0 }));
+	}
+	ui.painter().rect_filled(foot, 0, tint(p.surface, if p.dark { 255.0 } else { 255.0 - fade * 100.0 }));
+	for y in [head.max.y, foot.min.y] {
+		ui.painter().line_segment([Pos2::new(full.min.x, y), Pos2::new(full.max.x, y)], Stroke::new(1.0_f32, p.div));
+	}
+	(head, foot)
+}
+
+pub struct PickCard<'a> {
+	pub cover: Option<&'a egui::TextureHandle>,
+	pub arc: &'a str,
+	pub title: &'a str,
+	pub color: Color32,
+	pub selected: bool,
+	pub ready: bool,
+}
+
+pub fn picker_card(ui: &Ui, p: &Pal, r: Rect, art_h: f32, c: &PickCard, hovered: bool) -> Option<Rect> {
+	let hovered = hovered && c.ready;
+	let pt = ui.painter();
+	pt.rect_filled(r, 12, if hovered { p.div2 } else { p.surface });
+	let ar = Rect::from_min_size(r.min, Vec2::new(r.width(), art_h));
+	let top = egui::CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 };
+	match c.cover {
+		Some(t) => {
+			let ts = t.size_vec2();
+			let (want, have) = (ar.width() / art_h, ts.x / ts.y.max(1.0));
+			let uv = if have < want {
+				let h = have / want;
+				let y0 = ((1.0 - h) * 0.6).clamp(0.0, 1.0 - h);
+				Rect::from_min_max(Pos2::new(0.0, y0), Pos2::new(1.0, y0 + h))
+			} else {
+				let w = want / have;
+				Rect::from_min_max(Pos2::new((1.0 - w) / 2.0, 0.0), Pos2::new((1.0 + w) / 2.0, 1.0))
+			};
+			egui::Image::new(t).uv(uv).corner_radius(top).paint_at(ui, ar);
+		}
+		None => {
+			pt.rect_filled(ar, top, p.log);
+			if !c.ready {
+				pt.text(ar.center(), Align2::CENTER_CENTER, tr("Игра ещё не вышла", "Not released yet"), f_semi(16.0), p.muted);
+			}
+		}
+	}
+	let tx = r.min.x + 20.0;
+	pt.text(Pos2::new(tx, ar.max.y + 18.0), Align2::LEFT_TOP, c.arc, f_semi(11.0), if !c.ready { p.muted } else if p.dark { c.color } else { over(p.text, c.color, 0.4) });
+	pt.text(Pos2::new(tx, ar.max.y + 36.0), Align2::LEFT_TOP, c.title, f_semi(19.0), if c.ready { p.text } else { p.muted });
+	let on = c.selected && c.ready;
+	let mut go = None;
+	if !c.ready {
+		pt.text(Pos2::new(tx, r.max.y - 25.0), Align2::LEFT_CENTER, tr("Пока недоступна", "Not available yet"), f_body(12.5), p.muted);
+	} else if on {
+		let label = tr("Продолжить", "Continue");
+		let tw = ui.fonts(|f| f.layout_no_wrap(label.to_string(), f_semi(14.0), p.on_accent).size().x);
+		let br = Rect::from_min_max(Pos2::new(r.max.x - 20.0 - tw - 44.0, r.max.y - 44.0), Pos2::new(r.max.x - 16.0, r.max.y - 12.0));
+		let hot = ui.rect_contains_pointer(br);
+		pt.rect_filled(br, 9, if hot { p.accent_strong } else { p.accent });
+		pt.text(Pos2::new(br.min.x + 14.0, br.center().y), Align2::LEFT_CENTER, label, f_semi(14.0), p.on_accent);
+		paint_arrow_right(pt, Pos2::new(br.max.x - 18.0, br.center().y), p.on_accent);
+		go = Some(br);
+	}
+	let stroke = if on || hovered { Stroke::new(2.0_f32, c.color) } else { Stroke::new(1.0_f32, p.div) };
+	pt.rect_stroke(r, 12, stroke, StrokeKind::Inside);
+	go
+}
+
+fn paint_arrow_right(pt: &egui::Painter, c: Pos2, col: Color32) {
+	let s = Stroke::new(1.8_f32, col);
+	pt.line_segment([c + Vec2::new(-6.0, 0.0), c + Vec2::new(6.0, 0.0)], s);
+	pt.line_segment([c + Vec2::new(1.5, -4.5), c + Vec2::new(6.0, 0.0)], s);
+	pt.line_segment([c + Vec2::new(1.5, 4.5), c + Vec2::new(6.0, 0.0)], s);
 }
 
 fn picker_image(ui: &Ui, rect: Rect, tex: &egui::TextureHandle, t: f32) {
@@ -106,6 +190,8 @@ pub struct Pal {
 	pub ok: Color32,
 	pub ok_strong: Color32,
 	pub warn: Color32,
+	pub caution: Color32,
+	pub gold: Color32,
 }
 
 fn hex(v: u32) -> Color32 {
@@ -139,6 +225,8 @@ impl Pal {
 			ok: hex(0xb3e4bd),
 			ok_strong: hex(0x3f8a55),
 			warn: hex(0xc0502e),
+			caution: hex(0xb0600c),
+			gold: hex(0x946800),
 		}
 	}
 	pub fn graphite() -> Pal {
@@ -162,9 +250,13 @@ impl Pal {
 			ok: hex(0x2f4134),
 			ok_strong: hex(0x8fd3a0),
 			warn: hex(0xe8916f),
+			caution: hex(0xe69646),
+			gold: hex(0xe6be5a),
 		}
 	}
 	pub fn get(dark: bool) -> Pal {
+		#[cfg(test)]
+		let dark = std::env::var("KISEKI_THEME").map_or(dark, |t| t == "dark");
 		if dark { Pal::graphite() } else { Pal::light() }
 	}
 }
@@ -189,13 +281,13 @@ pub fn apply_visuals(ctx: &egui::Context, p: &Pal) {
 	}
 	v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.div);
 	v.widgets.noninteractive.bg_fill = p.bg;
-	v.widgets.inactive.bg_fill = p.surface;
+	v.widgets.inactive.bg_fill = p.accent;
 	v.widgets.inactive.weak_bg_fill = p.surface;
-	v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.div);
-	v.widgets.hovered.bg_fill = p.div2;
+	v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.div);
+	v.widgets.hovered.bg_fill = p.accent_strong.gamma_multiply(0.9);
 	v.widgets.hovered.weak_bg_fill = p.sel;
-	v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.div);
-	v.widgets.active.bg_fill = p.sel;
+	v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.div);
+	v.widgets.active.bg_fill = p.accent_strong;
 	v.widgets.active.weak_bg_fill = p.sel;
 	v.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
 	v.widgets.open.bg_fill = p.surface;
@@ -209,8 +301,20 @@ pub fn apply_visuals(ctx: &egui::Context, p: &Pal) {
 		s.spacing.button_padding = Vec2::new(10.0, 4.0);
 		s.spacing.interact_size.y = 26.0;
 		s.interaction.selectable_labels = false;
+		s.spacing.scroll = egui::style::ScrollStyle {
+			bar_width: 10.0,
+			handle_min_length: 64.0,
+			bar_inner_margin: 4.0,
+			dormant_background_opacity: 1.0,
+			active_background_opacity: 1.0,
+			interact_background_opacity: 1.0,
+			dormant_handle_opacity: 1.0,
+			active_handle_opacity: 1.0,
+			interact_handle_opacity: 1.0,
+			..egui::style::ScrollStyle::solid()
+		};
 		s.text_styles.insert(egui::TextStyle::Body, f_body(14.0));
-		s.text_styles.insert(egui::TextStyle::Button, f_body(13.0));
+		s.text_styles.insert(egui::TextStyle::Button, FontId::new(13.0, FontFamily::Name("num".into())));
 		s.text_styles.insert(egui::TextStyle::Small, f_body(11.5));
 		s.text_styles.insert(egui::TextStyle::Monospace, f_mono(12.5));
 		s.text_styles.insert(egui::TextStyle::Heading, f_semi(19.0));
@@ -234,7 +338,14 @@ pub fn setup_fonts(ctx: &egui::Context) {
 	let mut add = |key: &str, bytes: Option<Vec<u8>>| -> bool {
 		match bytes {
 			Some(b) => {
-				fd.font_data.insert(key.to_string(), std::sync::Arc::new(egui::FontData::from_owned(b)));
+				let mut d = egui::FontData::from_owned(b);
+				if key == "cjk" {
+					d.tweak.y_offset_factor = 0.21;
+				}
+				if key == "num" {
+					d.tweak.y_offset_factor = NUM_Y;
+				}
+				fd.font_data.insert(key.to_string(), std::sync::Arc::new(d));
 				true
 			}
 			None => false,
@@ -244,6 +355,7 @@ pub fn setup_fonts(ctx: &egui::Context) {
 	let zlin = |f: &str| format!("Z:\\usr\\share\\fonts\\truetype\\{}", f.replace('/', "\\"));
 	let body = add("body", read(&["segoeui.ttf", &lin("liberation/LiberationSans-Regular.ttf"), &zlin("liberation/LiberationSans-Regular.ttf"), &lin("dejavu/DejaVuSans.ttf")]));
 	let semi = add("semi", read(&["seguisb.ttf", "segoeuib.ttf", &lin("liberation/LiberationSans-Bold.ttf"), &zlin("liberation/LiberationSans-Bold.ttf"), &lin("dejavu/DejaVuSans-Bold.ttf")]));
+	let num = add("num", read(&["segoeui.ttf", &lin("liberation/LiberationSans-Regular.ttf"), &zlin("liberation/LiberationSans-Regular.ttf"), &lin("dejavu/DejaVuSans.ttf")]));
 	let mono = add("mono", read(&["consola.ttf", &lin("dejavu/DejaVuSansMono.ttf"), &zlin("dejavu/DejaVuSansMono.ttf")]));
 	let sym = add("sym", read(&["seguisym.ttf", &lin("dejavu/DejaVuSans.ttf"), &zlin("dejavu/DejaVuSans.ttf")]));
 	let cjk = add("cjk", read(&["YuGothR.ttc", "meiryo.ttc", "msgothic.ttc", "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf", r"Z:\usr\share\fonts\opentype\ipafont-gothic\ipag.ttf"]));
@@ -278,11 +390,32 @@ pub fn setup_fonts(ctx: &egui::Context) {
 	fd.families.insert(FontFamily::Proportional, body_fam);
 	fd.families.insert(FontFamily::Name("semi".into()), semi_fam);
 	fd.families.insert(FontFamily::Monospace, mono_fam);
+	let mut num_fam = Vec::new();
+	if num {
+		num_fam.push("num".to_string());
+	}
+	num_fam.extend(fd.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
+	fd.families.insert(FontFamily::Name("num".into()), num_fam);
 	ctx.set_fonts(fd);
 }
 
+pub fn number_cursor(ctx: &egui::Context) {
+	ctx.on_end_pass("number_cursor", std::sync::Arc::new(|ctx: &egui::Context| {
+		ctx.output_mut(|o| {
+			if o.cursor_icon == egui::CursorIcon::ResizeHorizontal {
+				o.cursor_icon = egui::CursorIcon::PointingHand;
+			}
+		});
+	}));
+}
+
+pub const NUM_Y: f32 = -0.10;
+
 pub fn f_body(size: f32) -> FontId {
 	FontId::new(size, FontFamily::Proportional)
+}
+pub fn f_num(size: f32) -> FontId {
+	FontId::new(size, FontFamily::Name("num".into()))
 }
 pub fn f_semi(size: f32) -> FontId {
 	FontId::new(size, FontFamily::Name("semi".into()))
@@ -395,6 +528,715 @@ pub fn path_input(ui: &mut Ui, p: &Pal, id: &str, value: &mut String, size: Vec2
 	child.add(te).changed()
 }
 
+pub struct UsedSlot {
+	pub title: String,
+	pub when: String,
+	pub locked: bool,
+}
+
+pub struct SlotPick {
+	pub num: u32,
+	first: Option<u32>,
+	range: (u32, u32),
+	used: BTreeMap<u32, UsedSlot>,
+	scroll: bool,
+}
+
+impl SlotPick {
+	pub fn new(range: (u32, u32), used: BTreeMap<u32, UsedSlot>) -> SlotPick {
+		let first = (range.0..=range.1).find(|n| !used.contains_key(n));
+		SlotPick { num: first.unwrap_or(range.0), first, range, used, scroll: true }
+	}
+
+	pub fn taken(&self, n: u32) -> bool {
+		self.used.contains_key(&n)
+	}
+
+	fn locked(&self, n: u32) -> bool {
+		self.used.get(&n).is_some_and(|u| u.locked)
+	}
+}
+
+pub fn slot_pick_window(ctx: &egui::Context, p: &Pal, s: &mut SlotPick, backup_note: &str) -> Option<Option<u32>> {
+	let mut out = None;
+	let (warn, green) = (p.caution, p.ok_strong);
+	let screen = ctx.screen_rect();
+	egui::Area::new(egui::Id::new("slot_dim")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+		let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+		ui.painter().rect_filled(r, 0, Color32::from_black_alpha(if p.dark { 120 } else { 70 }));
+	});
+	egui::Area::new(egui::Id::new("slot_box")).order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+		egui::Frame::new().fill(p.bg).stroke(Stroke::new(1.0_f32, p.div)).corner_radius(12).inner_margin(egui::Margin::same(20)).show(ui, |ui| {
+			let w = (screen.width() - 120.0).clamp(420.0, 660.0);
+			ui.set_width(w);
+			ui.label(egui::RichText::new(tr("Записать в слот", "Save to a slot")).font(f_semi(18.0)).color(p.text));
+			ui.add_space(8.0);
+			ui.horizontal(|ui| {
+				ui.label(egui::RichText::new(tr("Номер слота", "Slot number")).font(f_body(14.0)).color(p.muted));
+				ui.add_space(6.0);
+				if ui.add_sized([80.0, 28.0], egui::DragValue::new(&mut s.num).range(s.range.0..=s.range.1).speed(0.0)).on_hover_cursor(egui::CursorIcon::Text).changed() {
+					s.scroll = true;
+				}
+				ui.add_space(8.0);
+				let (t, c) = if s.locked(s.num) {
+					(tr("занят данными игры — выберите другой", "used by the game itself — choose another"), warn)
+				} else if s.taken(s.num) {
+					(tr("занят — будет перезаписан", "in use — will be overwritten"), warn)
+				} else if s.first == Some(s.num) {
+					(tr("свободен — первый свободный", "free — the first free one"), green)
+				} else {
+					(tr("свободен", "free"), green)
+				};
+				ui.label(egui::RichText::new(t).font(f_body(14.0)).color(c));
+			});
+			ui.add_space(8.0);
+			const ROW: f32 = 34.0;
+			let total = (s.range.1 - s.range.0 + 1) as usize;
+			let view = (screen.height() - 300.0).clamp(ROW * 4.0, ROW * 9.0);
+			let mut area = egui::ScrollArea::vertical().id_salt("slot_pick").max_height(view).auto_shrink([false, false]);
+			if std::mem::take(&mut s.scroll) {
+				area = area.vertical_scroll_offset(((s.num - s.range.0) as f32 * ROW - view / 2.0 + ROW / 2.0).max(0.0));
+			}
+			ui.spacing_mut().item_spacing.y = 0.0;
+			area.show_rows(ui, ROW, total, |ui, rows| {
+				for k in rows {
+					let n = s.range.0 + k as u32;
+					let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, ROW), Sense::click());
+					let on = n == s.num;
+					let b = r.shrink2(Vec2::new(0.0, 1.0));
+					if on {
+						ui.painter().rect(b, 7, p.sel, Stroke::new(1.0_f32, p.accent), StrokeKind::Inside);
+					} else if resp.hovered() {
+						ui.painter().rect_filled(b, 7, p.div2);
+					}
+					let u = s.used.get(&n);
+					let pt = ui.painter();
+					pt.text(Pos2::new(r.min.x + 14.0, r.center().y), Align2::LEFT_CENTER, n.to_string(), f_semi(14.0), if u.is_none() || on { p.text } else { p.muted });
+					let (t, c) = match u {
+						None => (tr("свободен", "free"), green),
+						Some(u) if u.locked => (tr("данные игры", "game data"), p.muted),
+						Some(u) => (u.title.as_str(), if on { p.text } else { p.muted }),
+					};
+					let when = u.map_or("", |u| u.when.as_str());
+					paint_text_clipped(ui, Rect::from_min_max(Pos2::new(r.min.x + 66.0, r.min.y), Pos2::new(r.max.x - 140.0, r.max.y)), t, f_body(14.0), c, Align2::LEFT_CENTER);
+					ui.painter().text(Pos2::new(r.max.x - 10.0, r.center().y), Align2::RIGHT_CENTER, when, f_body(12.0), p.muted);
+					if resp.clicked() {
+						s.num = n;
+					}
+				}
+			}).middle_scroll(ui);
+			ui.add_space(10.0);
+			let over = s.taken(s.num) && !s.locked(s.num);
+			ui.label(egui::RichText::new(if over { backup_note } else { " " }).font(f_body(13.0)).color(warn));
+			ui.add_space(10.0);
+			ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+				let ok = !s.locked(s.num);
+				let mut q = *p;
+				if over {
+					(q.accent, q.accent_strong) = (warn, warn);
+				}
+				let t = if over { trn("Перезаписать", "Overwrite", s.num) } else { trn("Записать в", "Save to", s.num) };
+				if primary_button_icon(ui, &q, &t, Some("save"), Vec2::new(190.0, 34.0), 8, f_semi(15.0), ok).clicked() {
+					out = Some(Some(s.num));
+				}
+				ui.add_space(8.0);
+				if small_button(ui, p, tr("Отмена", "Cancel"), Some("x"), 34.0, true, p.text).clicked() {
+					out = Some(None);
+				}
+			});
+		});
+	});
+	if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+		out = Some(None);
+	}
+	out
+}
+
+fn trn(ru: &'static str, en: &'static str, n: u32) -> String {
+	format!("{} {n}", tr(ru, en))
+}
+
+pub type Cell = (egui::TextureId, Rect);
+
+pub struct RankRow {
+	pub name: String,
+	pub pts: u32,
+	pub rewards: Vec<(Option<Cell>, String)>,
+}
+
+pub fn rank_table(ui: &mut Ui, p: &Pal, title: &str, unit: &str, rows: &[RankRow], cur: Option<usize>) {
+	const LH: f32 = 25.0;
+	const ICON: f32 = 22.0;
+	let width = |t: &str, f: FontId| ui.fonts(|x| x.layout_no_wrap(t.to_string(), f, p.text).size().x);
+	let c1 = rows.iter().map(|r| width(&r.name, f_semi(13.0))).fold(60.0, f32::max) + 28.0;
+	let c2 = 64.0;
+	let c4 = rows.iter().flat_map(|r| &r.rewards).map(|x| width(&x.1, f_body(13.0))).fold(120.0, f32::max) + 16.0;
+	let lines: usize = rows.iter().map(|r| r.rewards.len().max(1)).sum();
+	let w = c1 + c2 + ICON + 18.0 + c4;
+	ui.set_min_width(w);
+	let (r, _) = ui.allocate_exact_size(Vec2::new(w, 30.0 + 24.0 + lines as f32 * LH + 4.0), Sense::hover());
+	let pt = ui.painter();
+	let xs = [r.min.x + c1 / 2.0, r.min.x + c1 + c2 / 2.0, r.min.x + c1 + c2 + 8.0 + ICON, r.min.x + c1 + c2 + ICON + 18.0];
+	pt.text(Pos2::new(r.center().x, r.min.y + 14.0), Align2::CENTER_CENTER, title, f_semi(15.0), p.text);
+	let mut y = r.min.y + 30.0;
+	let line = |y: f32| pt.line_segment([Pos2::new(r.min.x, y), Pos2::new(r.max.x, y)], Stroke::new(1.0_f32, p.div));
+	line(y);
+	for (x, a, t) in [(xs[0], Align2::CENTER_CENTER, tr("Ранг", "Rank")), (xs[1], Align2::CENTER_CENTER, unit), (xs[3], Align2::LEFT_CENTER, tr("Награда", "Reward"))] {
+		pt.text(Pos2::new(x, y + 12.0), a, t, f_body(12.0), p.muted);
+	}
+	y += 24.0;
+	line(y);
+	for (k, row) in rows.iter().enumerate() {
+		let h = row.rewards.len().max(1) as f32 * LH;
+		let on = cur == Some(k);
+		if on {
+			pt.rect_filled(Rect::from_min_size(Pos2::new(r.min.x, y + 1.0), Vec2::new(w, h - 1.0)), 5, p.sel);
+		}
+		let col = if on { p.accent } else { p.text };
+		pt.text(Pos2::new(xs[0], y + h / 2.0), Align2::CENTER_CENTER, &row.name, f_semi(13.0), col);
+		pt.text(Pos2::new(xs[1], y + h / 2.0), Align2::CENTER_CENTER, row.pts.to_string(), f_body(13.0), col);
+		let rc = if cur.is_some_and(|c| k <= c) { p.text } else { p.text.gamma_multiply(0.75) };
+		if row.rewards.is_empty() {
+			pt.text(Pos2::new(xs[3], y + h / 2.0), Align2::LEFT_CENTER, "—", f_body(13.0), p.muted);
+		}
+		for (j, (icon, name)) in row.rewards.iter().enumerate() {
+			let cy = y + (j as f32 + 0.5) * LH;
+			if let Some((t, uv)) = icon {
+				pt.image(*t, Rect::from_min_size(Pos2::new(xs[2] - ICON, cy - ICON / 2.0), Vec2::splat(ICON)), *uv, Color32::WHITE);
+			}
+			pt.text(Pos2::new(xs[3], cy), Align2::LEFT_CENTER, name, f_body(13.0), rc);
+		}
+		y += h;
+		line(y);
+	}
+}
+
+const REWARD_W: f32 = 380.0;
+
+pub fn ach_head(ui: &mut Ui, p: &Pal, open: bool, title: &str, count: usize) -> bool {
+	let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+	let pt = ui.painter();
+	pt.rect_filled(r, 14, if resp.hovered() { p.sel } else { p.div2 });
+	let mut c = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(r.min.x + 18.0, r.min.y + 6.0), r.max)));
+	let hit = section_head(&mut c, p, open, title, count).clicked();
+	if open {
+		let rew = REWARD_W.min((r.width() - 28.0) * 0.4);
+		ui.painter().text(Pos2::new(r.max.x - 14.0 - rew / 2.0, r.center().y), Align2::CENTER_CENTER, "Reward", f_semi(15.0), p.text);
+	}
+	resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || hit
+}
+
+pub struct AchRow<'a> {
+	pub id: egui::Id,
+	pub done: bool,
+	pub name: &'a str,
+	pub rewards: &'a [(Option<Cell>, String, u32)],
+	pub counter: Option<(u32, u32)>,
+	pub slider: bool,
+	pub tip: &'a str,
+	pub check: Option<(Cell, Cell)>,
+}
+
+#[derive(Default)]
+pub struct AchAct {
+	pub clicked: bool,
+	pub secondary: bool,
+	pub counter: Option<u32>,
+}
+
+pub fn ach_row(ui: &mut Ui, p: &Pal, a: &AchRow) -> AchAct {
+	let mut act = AchAct::default();
+	let h = 62.0 + a.rewards.len().saturating_sub(1) as f32 * 34.0;
+	let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+	if !ui.is_rect_visible(r) {
+		return act;
+	}
+	let cy = r.center().y;
+	ui.painter().rect_filled(r, 5, p.surface);
+	row_border(ui.painter(), p, r);
+	let br = Rect::from_center_size(Pos2::new(r.min.x + 28.0, cy), Vec2::splat(28.0));
+	let resp = ui.interact(br, a.id.with("box"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+	match a.check {
+		Some((off, on)) => {
+			let (t, uv) = if a.done { on } else { off };
+			ui.painter().image(t, br, uv, if resp.hovered() { Color32::WHITE } else { Color32::from_gray(220) });
+		}
+		None => paint_tick(ui, br.shrink(3.0), if a.done { 2 } else { 0 }, resp.hovered()),
+	}
+	let resp = resp.on_hover_text(a.tip);
+	act.clicked = resp.clicked();
+	act.secondary = resp.secondary_clicked();
+	let x = r.min.x + 52.0;
+	let rew = REWARD_W.min((r.width() - 28.0) * 0.4);
+	let name_y = if a.counter.is_some() { cy - 12.0 } else { cy };
+	paint_text_clipped(ui, Rect::from_min_max(Pos2::new(x, name_y - 14.0), Pos2::new(r.max.x - 14.0 - rew - 10.0, name_y + 14.0)), a.name, f_semi(17.0), p.text, Align2::LEFT_CENTER);
+	if let Some((c, goal)) = a.counter {
+		let bw = ((r.width() - 28.0) * 0.45).max(200.0).min(r.width() - 28.0 - rew - 160.0);
+		let zone = Rect::from_min_size(Pos2::new(x, cy + 4.0), Vec2::new(bw, 22.0));
+		let track = Rect::from_center_size(zone.center(), Vec2::new(bw, 4.0));
+		let frac = if goal > 0 { (c as f32 / goal as f32).min(1.0) } else { 1.0 };
+		let pt = ui.painter();
+		pt.rect_filled(track, 2, p.div);
+		pt.rect_filled(Rect::from_min_size(track.min, Vec2::new(track.width() * frac, track.height())), 2, p.accent);
+		pt.text(Pos2::new(zone.max.x + 16.0, zone.center().y), Align2::LEFT_CENTER, format!("{c} / {goal}"), f_body(14.0), p.muted);
+		if a.slider {
+			let resp = ui.interact(zone, a.id.with("bar"), Sense::click_and_drag());
+			ui.painter().circle_filled(Pos2::new(track.min.x + track.width() * frac, track.center().y), if resp.hovered() || resp.dragged() { 7.0 } else { 5.5 }, p.text);
+			if (resp.dragged() || resp.clicked())
+				&& let Some(pos) = resp.interact_pointer_pos()
+			{
+				let v = (((pos.x - track.min.x) / track.width()).clamp(0.0, 1.0) * goal as f32).round() as u32;
+				act.counter = (v != c.min(goal)).then_some(v);
+			}
+			resp.on_hover_text(tr("тяните: счётчик условия; до цели — достижение выполнено", "drag: condition counter; at the goal the achievement is completed"));
+		}
+	}
+	let pt = ui.painter();
+	let lay: Vec<_> = a.rewards.iter().map(|(_, n, k)| (pt.layout_no_wrap(n.clone(), f_body(16.0), p.text), pt.layout_no_wrap(format!("×{k}"), f_semi(16.0), p.text))).collect();
+	let total = lay.iter().map(|(n, k)| 36.0 + n.size().x + 14.0 + k.size().x).fold(0.0, f32::max);
+	let x0 = r.max.x - 14.0 - rew / 2.0 - total / 2.0;
+	for (j, ((n, k), (icon, ..))) in lay.into_iter().zip(a.rewards).enumerate() {
+		let yy = cy + (j as f32 - (a.rewards.len() as f32 - 1.0) / 2.0) * 34.0;
+		if let Some((t, uv)) = icon {
+			pt.image(*t, Rect::from_min_size(Pos2::new(x0, yy - 14.0), Vec2::splat(28.0)), *uv, Color32::WHITE);
+		}
+		let nw = n.size().x;
+		pt.galley(Pos2::new(x0 + 36.0, yy - n.size().y / 2.0), n, p.text);
+		pt.galley(Pos2::new(x0 + 36.0 + nw + 14.0, yy - k.size().y / 2.0), k, p.text);
+	}
+	act
+}
+
+pub fn tick(ui: &mut Ui, state: u8) -> Response {
+	let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+	paint_tick(ui, r.shrink(3.0), state, resp.hovered());
+	resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, state > 0, ""));
+	resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub struct Canvas<'a> {
+	pub pt: egui::Painter,
+	pub tex: &'a egui::TextureHandle,
+	pub o: Pos2,
+	pub base: Pos2,
+	pub k: f32,
+}
+
+impl Canvas<'_> {
+	pub fn at(&self, x: f32, y: f32) -> Pos2 {
+		self.o + (Pos2::new(x, y) - self.base) * self.k
+	}
+	pub fn rect(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+		Rect::from_min_max(self.at(x0, y0), self.at(x1, y1))
+	}
+	pub fn uv(&self, s: [f32; 4]) -> Rect {
+		let z = self.tex.size_vec2();
+		Rect::from_min_max(Pos2::new(s[0] / z.x, s[1] / z.y), Pos2::new(s[2] / z.x, s[3] / z.y))
+	}
+	pub fn img(&self, s: [f32; 4], r: Rect) {
+		self.pt.image(self.tex.id(), r, self.uv(s), Color32::WHITE);
+	}
+	pub fn piece(&self, s: [f32; 4], x: f32, y: f32) {
+		self.img(s, self.rect(x, y, x + s[2] - s[0], y + s[3] - s[1]));
+	}
+	pub fn font(&self, size: f32, semi: bool) -> egui::FontId {
+		if semi { f_semi(size * self.k) } else { f_body(size * self.k) }
+	}
+	#[allow(clippy::too_many_arguments)]
+	pub fn text(&self, x: f32, y: f32, a: Align2, t: &str, size: f32, col: Color32, semi: bool) {
+		self.pt.text(self.at(x, y), a, t, self.font(size, semi), col);
+	}
+	#[allow(clippy::too_many_arguments)]
+	pub fn fit(&self, x: f32, y: f32, a: Align2, t: &str, size: f32, w: f32, col: Color32, semi: bool) {
+		let full = self.pt.layout_no_wrap(t.to_string(), self.font(size, semi), col).size().x;
+		self.text(x, y, a, t, size * (w * self.k / full.max(1.0)).min(1.0), col, semi);
+	}
+	pub fn check(&self, r: Rect, on: bool) {
+		tick_box(&self.pt, r, if on { 2 } else { 0 }, Some(hex(0xececec)), tick_color(true));
+	}
+	pub fn check_paper(&self, r: Rect, on: bool, drawn: bool) {
+		tick_box(&self.pt, r, if on { 2 } else { 0 }, (!drawn).then(|| hex(0x676767)), tick_color(false));
+	}
+}
+
+pub fn paint_tick(ui: &Ui, b: Rect, state: u8, hovered: bool) {
+	tick_mark(ui.painter(), b, state);
+	if hovered && state == 0 {
+		ui.painter().rect_filled(b.shrink(b.height() * 0.22), 2, tick_color(ui.visuals().dark_mode).gamma_multiply(0.35));
+	}
+}
+
+static TICK_GREEN: AtomicBool = AtomicBool::new(false);
+
+pub fn tick_green() {
+	TICK_GREEN.store(true, Ordering::Relaxed);
+}
+
+fn tick_color(dark: bool) -> Color32 {
+	hex(match (TICK_GREEN.load(Ordering::Relaxed), dark) {
+		(true, true) => 0x4be651,
+		(true, false) => 0x0fa836,
+		(false, true) => 0x60a5eb,
+		(false, false) => 0x2f72b8,
+	})
+}
+
+#[derive(Default)]
+pub struct Pics(std::cell::RefCell<std::collections::HashMap<String, (Option<egui::TextureHandle>, u64)>>);
+
+impl Pics {
+	const KEEP: usize = 48;
+
+	pub fn get(&self, ctx: &egui::Context, name: &str, opt: egui::TextureOptions, conv: fn(&image::RgbaImage) -> egui::ColorImage, load: impl FnOnce() -> Option<Vec<u8>>) -> Option<egui::TextureHandle> {
+		let now = ctx.cumulative_pass_nr();
+		let mut map = self.0.borrow_mut();
+		if let Some(p) = map.get_mut(name) {
+			p.1 = now;
+			return p.0.clone();
+		}
+		let t = load().and_then(|b| image::load_from_memory(&b).ok()).map(|i| ctx.load_texture(name, conv(&i.to_rgba8()), opt));
+		while map.len() >= Self::KEEP
+			&& let Some(old) = map.iter().filter(|p| p.1.1 < now).min_by_key(|p| p.1.1).map(|p| p.0.clone())
+		{
+			map.remove(&old);
+		}
+		map.insert(name.to_string(), (t.clone(), now));
+		t
+	}
+
+	pub fn pack(&self, ctx: &egui::Context, name: &str, opt: egui::TextureOptions, conv: fn(&image::RgbaImage) -> egui::ColorImage) -> Option<egui::TextureHandle> {
+		self.get(ctx, name, opt, conv, || crossbell_tool::pack::get(name))
+	}
+
+	pub fn pack_sized(&self, ctx: &egui::Context, name: &str, side: f32) -> Option<egui::TextureHandle> {
+		let px = (side * ctx.pixels_per_point()).round().max(8.0) as u32;
+		let key = format!("{name}@{px}");
+		let now = ctx.cumulative_pass_nr();
+		if let Some(p) = self.0.borrow_mut().get_mut(&key) {
+			p.1 = now;
+			return p.0.clone();
+		}
+		let opts = egui::TextureOptions { magnification: egui::TextureFilter::Linear, minification: egui::TextureFilter::Linear, wrap_mode: egui::TextureWrapMode::ClampToEdge, mipmap_mode: None };
+		self.get(ctx, &key, opts, premultiplied, || {
+			let img = image::load_from_memory(&crossbell_tool::pack::get(name)?).ok()?.to_rgba8();
+			let k = px as f32 / img.width().max(img.height()) as f32;
+			let (w, h) = (((img.width() as f32 * k).round() as u32).max(1), ((img.height() as f32 * k).round() as u32).max(1));
+			let small = image::imageops::resize(&img, w, h, image::imageops::FilterType::Lanczos3);
+			let mut out = Vec::new();
+			small.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+			Some(out)
+		})
+	}
+}
+
+pub const UV_ALL: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
+
+pub fn plain(img: &image::RgbaImage) -> egui::ColorImage {
+	egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
+}
+
+pub fn premultiplied(img: &image::RgbaImage) -> egui::ColorImage {
+	let mul = |v: u8, a: u8| (v as u16 * a as u16 / 255) as u8;
+	let pixels = img.pixels().map(|q| Color32::from_rgba_premultiplied(mul(q[0], q[3]), mul(q[1], q[3]), mul(q[2], q[3]), q[3])).collect();
+	egui::ColorImage { size: [img.width() as usize, img.height() as usize], pixels }
+}
+
+pub fn data_warning(ctx: &egui::Context, p: &Pal) {
+	if !cfg!(test) {
+		data_bar(ctx, p, crossbell_tool::pack::state());
+	}
+}
+
+pub fn data_bar(ctx: &egui::Context, p: &Pal, state: crossbell_tool::pack::State) {
+	use crossbell_tool::pack::State;
+	let t = match state {
+		State::Ok => return,
+		State::Missing => tr("Нет data.dat — распакуйте архив целиком: без него нет картинок и названий", "No data.dat — unpack the whole archive: without it there are no pictures or names"),
+		State::Broken => tr("data.dat повреждён — распакуйте архив заново", "data.dat is damaged — unpack the archive again"),
+		State::Old => tr("data.dat от прежней версии — распакуйте архив целиком", "data.dat is from an older version — unpack the whole archive"),
+	};
+	egui::TopBottomPanel::top("data_warning").frame(egui::Frame::new().fill(p.warn).inner_margin(egui::Margin::symmetric(16, 7))).show_separator_line(false).show(ctx, |ui| {
+		ui.label(egui::RichText::new(t).font(f_semi(14.0)).color(if p.dark { hex(0x1f2124) } else { Color32::WHITE }));
+	});
+}
+
+pub fn tick_mark(pt: &egui::Painter, b: Rect, state: u8) {
+	let dark = pt.ctx().style().visuals.dark_mode;
+	tick_box(pt, b, state, Some(hex(if dark { 0xececec } else { 0x7c8084 })), tick_color(dark));
+}
+
+pub fn tick_box(pt: &egui::Painter, b: Rect, state: u8, edge: Option<Color32>, color: Color32) {
+	let k = pt.ctx().pixels_per_point();
+	let b = Rect::from_min_max((b.min * k).round() / k, (b.max * k).round() / k);
+	let z = b.height();
+	if let Some(edge) = edge {
+		pt.rect_stroke(b, (z * 0.2).round() as u8, Stroke::new(if z < 16.0 { 1.0_f32 } else { 2.0 }, edge), StrokeKind::Inside);
+	}
+	let at = |x: f32, y: f32| b.min + Vec2::new(x * z, y * z);
+	let line = Stroke::new((z * 0.13).max(1.5), color);
+	match state {
+		2 => {
+			pt.add(egui::Shape::line(vec![at(0.24, 0.52), at(0.42, 0.71), at(0.77, 0.29)], line));
+		}
+		1 => {
+			pt.line_segment([at(0.27, 0.5), at(0.73, 0.5)], line);
+		}
+		_ => {}
+	}
+}
+
+pub fn row_border(pt: &egui::Painter, p: &Pal, r: Rect) {
+	pt.rect_stroke(r, 5, Stroke::new(1.5_f32, p.div), StrokeKind::Inside);
+}
+
+pub fn list_row(ui: &mut Ui, p: &Pal, h: f32, sel: bool) -> (Rect, Response) {
+	let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
+	if sel || resp.hovered() {
+		ui.painter().rect_filled(r, 5, if sel { p.sel } else { p.div2 });
+	}
+	row_border(ui.painter(), p, r);
+	(r, resp.on_hover_cursor(egui::CursorIcon::PointingHand))
+}
+
+pub fn drag_speed(max: f64) -> f64 {
+	(max / 400.0).max(0.05)
+}
+
+pub trait MiddleScroll {
+	fn middle_scroll(self, ui: &Ui) -> Self;
+}
+
+impl<R> MiddleScroll for egui::scroll_area::ScrollAreaOutput<R> {
+	fn middle_scroll(mut self, ui: &Ui) -> Self {
+		let key = egui::Id::new("middle_scroll");
+		let me = self.id;
+		let (down, up, stop, pos, dt) = ui.input(|i| {
+			let b = |b| i.pointer.button_pressed(b);
+			(b(egui::PointerButton::Middle), i.pointer.button_released(egui::PointerButton::Middle), b(egui::PointerButton::Primary) || b(egui::PointerButton::Secondary) || i.key_pressed(egui::Key::Escape), i.pointer.latest_pos(), i.stable_dt.min(0.1))
+		});
+		let mut st: Option<(egui::Id, Pos2, bool)> = ui.data(|d| d.get_temp(key));
+		match st {
+			Some((who, ..)) if stop || down && who == me => {
+				ui.data_mut(|d| d.remove::<(egui::Id, Pos2, bool)>(key));
+				return self;
+			}
+			_ if down && ui.rect_contains_pointer(self.inner_rect) => st = pos.map(|p| (me, p, false)),
+			_ => {}
+		}
+		let Some((who, from, mut moved)) = st else { return self };
+		let (true, Some(pos)) = (who == me, pos) else { return self };
+		let dy = pos.y - from.y;
+		moved |= dy.abs() > 12.0;
+		if up && moved {
+			ui.data_mut(|d| d.remove::<(egui::Id, Pos2, bool)>(key));
+			return self;
+		}
+		ui.data_mut(|d| d.insert_temp(key, (me, from, moved)));
+		if dy.abs() > 12.0 {
+			let end = (self.content_size.y - self.inner_rect.height()).max(0.0);
+			self.state.offset.y = (self.state.offset.y + (dy - 12.0 * dy.signum()) * 8.0 * dt).clamp(0.0, end);
+			self.state.store(ui.ctx(), me);
+		}
+		autoscroll_marks(ui.ctx(), from, 12.0);
+		ui.ctx().request_repaint();
+		self
+	}
+}
+
+pub fn autoscroll_marks(ctx: &egui::Context, anchor: Pos2, dead: f32) {
+	let pos = ctx.input(|i| i.pointer.latest_pos());
+	let pt = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("autoscroll_marks")));
+	paint_autoscroll(&pt, anchor, pos, dead);
+	ctx.set_cursor_icon(egui::CursorIcon::None);
+	ctx.request_repaint();
+}
+
+fn paint_autoscroll(pt: &egui::Painter, anchor: Pos2, pos: Option<Pos2>, dead: f32) {
+	let dy = pos.map_or(0.0, |p| p.y - anchor.y);
+	let ink = Color32::from_rgb(22, 32, 74);
+	let tri = |c: Pos2, s: f32, w: f32, h: f32| vec![c + Vec2::new(-w, 0.0), c + Vec2::new(w, 0.0), c + Vec2::new(0.0, h * s)];
+	if dy.abs() <= dead {
+		pt.circle(anchor, 13.0, Color32::WHITE, Stroke::new(1.0_f32, Color32::from_gray(90)));
+		for s in [-1.0_f32, 1.0] {
+			pt.add(egui::Shape::convex_polygon(tri(anchor + Vec2::new(0.0, 5.0 * s), s, 3.5, 4.5), ink, Stroke::NONE));
+		}
+		pt.circle_filled(anchor, 1.8, ink);
+	} else if let Some(p) = pos {
+		let s = dy.signum();
+		let dark = Color32::from_gray(26);
+		pt.circle_stroke(p, 4.0, Stroke::new(3.0_f32, dark));
+		pt.circle_stroke(p, 4.0, Stroke::new(1.5_f32, Color32::WHITE));
+		let t = tri(p + Vec2::new(0.0, 7.5 * s), s, 7.0, 8.0);
+		pt.add(egui::Shape::convex_polygon(t.clone(), Color32::from_rgb(42, 42, 48), Stroke::new(3.0_f32, dark)));
+		pt.add(egui::Shape::closed_line(t, Stroke::new(1.5_f32, Color32::WHITE)));
+	}
+}
+
+pub fn section_head(ui: &mut Ui, p: &Pal, open: bool, title: &str, count: usize) -> Response {
+	let lay = |t: String, f: FontId, c: Color32| ui.fonts(|x| x.layout_no_wrap(t, f, c));
+	let name = lay(format!("{} {title}", if open { "▾" } else { "▸" }), f_semi(14.0), p.text);
+	let num = lay(count.to_string(), f_body(13.0), p.muted);
+	let cap = lay("H".into(), f_semi(14.0), p.text).mesh_bounds.height();
+	let base = |g: &egui::Galley| g.rows.first().and_then(|r| r.glyphs.last()).map_or(0.0, |g| g.pos.y);
+	let (nw, uw) = (name.size().x, num.size().x);
+	let (r, resp) = ui.allocate_exact_size(Vec2::new(nw + 8.0 + uw, 22.0), Sense::click());
+	let y = r.center().y + cap / 2.0;
+	let (yn, yu) = (y - base(&name), y - base(&num));
+	ui.painter().galley(Pos2::new(r.min.x, yn), name, p.text);
+	ui.painter().galley(Pos2::new(r.min.x + nw + 8.0, yu), num, p.muted);
+	resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[derive(Clone, Copy)]
+pub struct CardSize {
+	pub size: Vec2,
+	pub face: f32,
+}
+
+const FACE: f32 = 84.0;
+
+pub const FACE_TEX: egui::TextureOptions = egui::TextureOptions { magnification: egui::TextureFilter::Linear, minification: egui::TextureFilter::Linear, wrap_mode: egui::TextureWrapMode::ClampToEdge, mipmap_mode: Some(egui::TextureFilter::Linear) };
+
+pub fn face_texture(ctx: &egui::Context, name: String, img: &image::RgbaImage) -> egui::TextureHandle {
+	let px = (FACE * ctx.pixels_per_point()).round().max(16.0) as u32;
+	let img = if img.width() > px || img.height() > px {
+		let k = px as f32 / img.width().max(img.height()) as f32;
+		image::imageops::resize(img, ((img.width() as f32 * k).round() as u32).max(1), ((img.height() as f32 * k).round() as u32).max(1), image::imageops::FilterType::Lanczos3)
+	} else {
+		img.clone()
+	};
+	let opts = egui::TextureOptions { magnification: egui::TextureFilter::Linear, minification: egui::TextureFilter::Linear, wrap_mode: egui::TextureWrapMode::ClampToEdge, mipmap_mode: None };
+	ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts)
+}
+
+fn paint_card(pt: &egui::Painter, p: &Pal, r: Rect, cs: CardSize, tex: Option<&egui::TextureHandle>, name: &str, tag: &str, a: f32) {
+	let fr = Rect::from_center_size(Pos2::new(r.center().x, r.min.y + 8.0 + cs.face / 2.0), Vec2::splat(cs.face));
+	if let Some(t) = tex {
+		pt.image(t.id(), fr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE.gamma_multiply(a));
+	}
+	let ny = fr.max.y + 12.0;
+	let clip = |y: f32, h: f32| Rect::from_center_size(Pos2::new(r.center().x, y), Vec2::new(cs.size.x - 10.0, h));
+	pt.with_clip_rect(clip(ny, 18.0)).text(Pos2::new(r.center().x, ny), Align2::CENTER_CENTER, name, f_body(13.0), p.text.gamma_multiply(a));
+	let col = if tag.starts_with('⚠') { p.warn } else { p.muted };
+	pt.with_clip_rect(clip(ny + 16.0, 16.0)).text(Pos2::new(r.center().x, ny + 16.0), Align2::CENTER_CENTER, tag, f_body(11.0), col.gamma_multiply(a));
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn lineup_card(ui: &mut Ui, p: &Pal, cs: CardSize, tex: Option<&egui::TextureHandle>, name: &str, tag: &str, selected: bool, target: bool) -> Response {
+	let (r, resp) = ui.allocate_exact_size(cs.size, Sense::click_and_drag());
+	let pt = ui.painter();
+	pt.rect_filled(r, 8, if resp.hovered() || target { p.div2 } else { p.bg });
+	paint_card(pt, p, r, cs, tex, name, tag, 1.0);
+	let stroke = if selected || target { Stroke::new(2.0_f32, p.accent) } else { Stroke::new(1.0_f32, p.div) };
+	pt.rect_stroke(r, 8, stroke, StrokeKind::Inside);
+	if resp.drag_started() {
+		egui::DragAndDrop::set_payload(ui.ctx(), name.to_string());
+	}
+	resp.on_hover_cursor(egui::CursorIcon::Grab)
+}
+
+pub fn lineup_ghost(ctx: &egui::Context, p: &Pal, cs: CardSize, pos: Pos2, tex: Option<&egui::TextureHandle>, name: &str, tag: &str) {
+	let pt = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("lineup_drag")));
+	let a = 0.85;
+	let r = Rect::from_center_size(pos, cs.size);
+	pt.rect(r, 8, p.bg.gamma_multiply(a), Stroke::new(2.0_f32, p.accent.gamma_multiply(a)), StrokeKind::Inside);
+	paint_card(&pt, p, r, cs, tex, name, tag, a);
+}
+
+pub fn empty_slot(ui: &Ui, p: &Pal, rect: Rect, dashed: bool, armed: bool) {
+	let over = ui.rect_contains_pointer(rect);
+	let pt = ui.painter();
+	if over {
+		pt.rect_filled(rect, 8, p.div2);
+	}
+	let col = if over || armed { p.accent } else { p.muted };
+	let w = if over { 2.0_f32 } else { 1.0 };
+	if dashed {
+		let r = rect.shrink(1.0);
+		let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+		for c in corners.windows(2) {
+			pt.extend(egui::Shape::dashed_line(&[c[0], c[1]], Stroke::new(w, col), 6.0, 4.0));
+		}
+	} else {
+		pt.rect_stroke(rect, 8, Stroke::new(w, if over || armed { col } else { p.muted.gamma_multiply(0.6) }), StrokeKind::Inside);
+	}
+	pt.text(rect.center(), Align2::CENTER_CENTER, "+", f_semi(26.0), col);
+}
+
+pub fn slot_matches(name: &str, q: &str) -> bool {
+	let qd: String = q.chars().filter(char::is_ascii_digit).collect();
+	qd.is_empty() || name.chars().filter(char::is_ascii_digit).collect::<String>().contains(&qd)
+}
+
+pub fn slot_search(ui: &mut Ui, p: &Pal, id: &str, q: &mut String, found: usize, total: usize) -> bool {
+	let w = ui.available_width();
+	let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
+	let te_id = ui.id().with(id);
+	let focused = ui.memory(|m| m.has_focus(te_id));
+	ui.painter().rect(rect, 7, p.surface, Stroke::new(1.0_f32, if focused { p.accent } else { p.div }), StrokeKind::Inside);
+	paint_icon(ui, "search", Rect::from_center_size(Pos2::new(rect.min.x + 16.0, rect.center().y), Vec2::splat(14.0)), p.muted);
+	let mut changed = false;
+	let xr = Rect::from_center_size(Pos2::new(rect.max.x - 16.0, rect.center().y), Vec2::splat(20.0));
+	if !q.is_empty() {
+		let xresp = ui.interact(xr, te_id.with("x"), Sense::click()).on_hover_text(tr("Очистить (Esc)", "Clear (Esc)"));
+		paint_icon(ui, "x", xr.shrink(3.0), if xresp.hovered() { p.text } else { p.muted });
+		if xresp.clicked() {
+			q.clear();
+			changed = true;
+		}
+	}
+	let trect = Rect::from_min_max(Pos2::new(rect.min.x + 30.0, rect.min.y), Pos2::new(xr.min.x - 4.0, rect.max.y));
+	let mut child = ui.new_child(egui::UiBuilder::new().max_rect(trect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+	let resp = child.add(
+		egui::TextEdit::singleline(q)
+			.id(te_id)
+			.frame(false)
+			.font(f_body(13.0))
+			.hint_text(egui::RichText::new(tr("Номер слота", "Slot number")).color(p.muted))
+			.text_color(p.text)
+			.char_limit(6)
+			.desired_width(trect.width())
+			.margin(egui::Margin::ZERO),
+	);
+	if resp.changed() {
+		q.retain(|c| c.is_ascii_digit());
+		changed = true;
+	}
+	if focused && ui.input(|i| i.key_pressed(egui::Key::Escape)) && !q.is_empty() {
+		q.clear();
+		changed = true;
+	}
+	let (info, _) = ui.allocate_exact_size(Vec2::new(w, if q.is_empty() { 2.0 } else { 22.0 }), Sense::hover());
+	if !q.is_empty() {
+		ui.painter().text(Pos2::new(info.min.x + 6.0, info.center().y), Align2::LEFT_CENTER, if ui_en() { format!("found {found} of {total}") } else { format!("найдено {found} из {total}") }, f_body(11.5), p.muted);
+	}
+	changed
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn search_box(ui: &mut Ui, p: &Pal, id: &str, q: &mut String, hint: &str, w: f32, h: f32, fill: Color32) -> bool {
+	let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+	let te_id = ui.id().with(id);
+	let focused = ui.memory(|m| m.has_focus(te_id));
+	ui.painter().rect(rect, 7, fill, Stroke::new(1.0_f32, if focused { p.accent } else { p.div }), StrokeKind::Inside);
+	paint_icon(ui, "search", Rect::from_center_size(Pos2::new(rect.min.x + 15.0, rect.center().y), Vec2::splat(14.0)), p.muted);
+	let mut changed = false;
+	let xr = Rect::from_center_size(Pos2::new(rect.max.x - 14.0, rect.center().y), Vec2::splat(18.0));
+	if !q.is_empty() {
+		let resp = ui.interact(xr, te_id.with("x"), Sense::click()).on_hover_text(tr("Очистить (Esc)", "Clear (Esc)"));
+		paint_icon(ui, "x", xr.shrink(3.0), if resp.hovered() { p.text } else { p.muted });
+		if resp.clicked() || focused && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+			q.clear();
+			changed = true;
+		}
+	}
+	let tr_ = Rect::from_min_max(Pos2::new(rect.min.x + 28.0, rect.min.y), Pos2::new(xr.min.x - 4.0, rect.max.y));
+	let mut c = ui.new_child(egui::UiBuilder::new().max_rect(tr_).layout(egui::Layout::left_to_right(egui::Align::Center)));
+	changed |= c.add(egui::TextEdit::singleline(q).id(te_id).frame(false).font(f_body(13.0)).hint_text(egui::RichText::new(hint).color(p.muted)).text_color(p.text).desired_width(tr_.width()).margin(egui::Margin::ZERO)).changed();
+	changed
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn path_field(ui: &mut Ui, p: &Pal, id: &str, value: &mut String, height: f32, hint: &str, button: &str, highlight: bool, enabled: bool) -> (bool, bool, Rect) {
 	let w = ui.available_width();
 	let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
@@ -429,6 +1271,63 @@ pub fn path_field(ui: &mut Ui, p: &Pal, id: &str, value: &mut String, height: f3
 	(resp.changed(), bresp.clicked() && enabled, brect)
 }
 
+pub fn text_w(ui: &Ui, t: &str, font: FontId) -> f32 {
+	ui.fonts(|f| f.layout_no_wrap(t.to_string(), font, Color32::WHITE).size().x)
+}
+
+pub fn small_button_w(ui: &Ui, t: &str) -> f32 {
+	text_w(ui, t, f_body(13.0)) + 24.0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn segmented_rows(ui: &mut Ui, p: &Pal, id: &str, items: &[&str], sel: &mut usize, height: f32, radius: u8, font: FontId) -> bool {
+	let w: Vec<f32> = items.iter().map(|t| text_w(ui, t, font.clone()) + 28.0).collect();
+	let avail = ui.available_width();
+	let split = |limit: f32| {
+		let (mut rows, mut x, mut from) = (Vec::new(), 0.0, 0);
+		for (i, v) in w.iter().enumerate() {
+			if i > from && x + v > limit {
+				rows.push(from..i);
+				(x, from) = (0.0, i);
+			}
+			x += v;
+		}
+		rows.push(from..w.len());
+		rows
+	};
+	let n = split(avail).len();
+	let mut limit = w.iter().sum::<f32>() / n as f32;
+	while limit < avail && split(limit).len() > n {
+		limit += 8.0;
+	}
+	let mut changed = false;
+	for (k, r) in split(limit.min(avail)).into_iter().enumerate() {
+		let mut s = sel.checked_sub(r.start).filter(|&s| s < r.len()).unwrap_or(usize::MAX);
+		if segmented(ui, p, &format!("{id}{k}"), &items[r.clone()], &mut s, None, height, radius, font.clone(), &[]) {
+			*sel = r.start + s;
+			changed = true;
+		}
+	}
+	changed
+}
+
+pub fn tabs_with_hint(ui: &mut Ui, p: &Pal, id: &str, items: &[&str], sel: &mut usize, hint: &str) {
+	let tabs: f32 = items.iter().map(|t| text_w(ui, t, f_body(13.0)) + 28.0).sum();
+	let wide = tabs + 30.0 + text_w(ui, hint, f_body(12.0)) <= ui.available_width();
+	let text = egui::RichText::new(hint).font(f_body(12.0)).color(p.muted);
+	ui.horizontal(|ui| {
+		segmented(ui, p, id, items, sel, None, 32.0, 8, f_body(13.0), &[]);
+		if wide {
+			ui.add_space(12.0);
+			ui.label(text.clone());
+		}
+	});
+	if !wide {
+		ui.add(egui::Label::new(text).wrap());
+	}
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn segmented(ui: &mut Ui, p: &Pal, id: &str, items: &[&str], sel: &mut usize, width: Option<f32>, height: f32, radius: u8, font: FontId, tips: &[&str]) -> bool {
 	let pad = 14.0;
 	let widths: Vec<f32> = items.iter().map(|t| ui.fonts(|f| f.layout_no_wrap(t.to_string(), font.clone(), p.text).size().x) + pad * 2.0).collect();
@@ -575,13 +1474,7 @@ pub fn checkbox(ui: &mut Ui, p: &Pal, value: &mut bool, text: &str, size: f32, f
 	let tw = ui.fonts(|f| f.layout_no_wrap(text.to_string(), font.clone(), p.text).size().x);
 	let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(size + 8.0 + tw, size.max(20.0)), Sense::click());
 	let b = Rect::from_min_size(Pos2::new(rect.min.x, rect.center().y - size / 2.0), Vec2::splat(size));
-	let rr = if size <= 13.0 { 3 } else { 4 };
-	if *value {
-		ui.painter().rect_filled(b, rr, p.accent);
-		paint_icon(ui, "check", b.shrink(size * 0.12), p.on_accent);
-	} else {
-		ui.painter().rect(b, rr, Color32::TRANSPARENT, Stroke::new(1.0, if resp.hovered() { p.accent_strong } else { p.accent }), StrokeKind::Inside);
-	}
+	paint_tick(ui, b, if *value { 2 } else { 0 }, resp.hovered());
 	ui.painter().text(Pos2::new(b.max.x + 8.0, rect.center().y), Align2::LEFT_CENTER, text, font, p.text);
 	if resp.clicked() {
 		*value = !*value;
@@ -625,7 +1518,116 @@ pub fn combo(ui: &mut Ui, p: &Pal, id: &str, items: &[String], sel: &mut usize, 
 						changed = true;
 					}
 			}
-		});
+		}).middle_scroll(ui);
+	});
+	changed
+}
+
+pub fn file_picker(ui: &mut Ui, p: &Pal, id: &str, files: &[(String, usize)], sel: &mut usize, width: f32, height: f32) -> bool {
+	let font = f_body(13.0);
+	let mut changed = false;
+	let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+	let popup_id = ui.id().with(id).with("files");
+	let filter_id = popup_id.with("filter");
+	let open = ui.memory(|m| m.is_popup_open(popup_id));
+	ui.painter().rect(rect, 7, p.surface, Stroke::new(1.0_f32, if open { p.accent } else { p.div }), StrokeKind::Inside);
+	let short = |k: &str| -> String {
+		let name = k.rsplit('/').next().unwrap_or(k);
+		if is_table(k) { name.rsplit_once('.').map_or(name, |(a, _)| a).to_string() } else { name.to_string() }
+	};
+	fn is_table(k: &str) -> bool {
+		let name = k.rsplit('/').next().unwrap_or(k);
+		k.starts_with("table") || (name.starts_with("t_") && !k.ends_with(".yaml"))
+	}
+	let group = |k: &str| -> String {
+		if is_table(k) {
+			"Таблицы".to_string()
+		} else if k.ends_with(".json") {
+			format!("JSON · {}", k.split('/').next().unwrap_or(""))
+		} else {
+			"Другое".to_string()
+		}
+	};
+	let label = files.get(sel.wrapping_sub(1)).map(|(k, n)| format!("{}  ({n})", short(k)));
+	let r = Rect::from_min_max(Pos2::new(rect.min.x + 12.0, rect.min.y), Pos2::new(rect.max.x - 28.0, rect.max.y));
+	match &label {
+		Some(t) => paint_text_clipped(ui, r, t, font.clone(), p.text, Align2::LEFT_CENTER),
+		None => paint_text_clipped(ui, r, "выберите таблицу или файл", font.clone(), p.muted, Align2::LEFT_CENTER),
+	}
+	let c = Pos2::new(rect.max.x - 15.0, rect.center().y);
+	ui.painter().add(egui::Shape::line(vec![Pos2::new(c.x - 4.0, c.y - 2.0), Pos2::new(c.x, c.y + 2.0), Pos2::new(c.x + 4.0, c.y - 2.0)], Stroke::new(1.5_f32, p.text)));
+	if resp.clicked() {
+		ui.memory_mut(|m| m.toggle_popup(popup_id));
+	}
+	let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+	let mut order: Vec<(String, Vec<usize>)> = Vec::new();
+	for (i, (k, _)) in files.iter().enumerate() {
+		let g = group(k);
+		match order.iter_mut().find(|x| x.0 == g) {
+			Some(x) => x.1.push(i),
+			None => order.push((g, vec![i])),
+		}
+	}
+	let rank = |g: &str| if g == "Таблицы" { (0, String::new()) } else if g == "JSON · scena" { (1, String::new()) } else if g.starts_with("JSON") { (2, g.to_string()) } else { (3, g.to_string()) };
+	order.sort_by_key(|x| rank(&x.0));
+	for g in &mut order {
+		g.1.sort_by_key(|&i| short(&files[i].0));
+	}
+	egui::popup::popup_below_widget(ui, popup_id, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+		let pw = width.max(480.0) - 12.0;
+		ui.set_width(pw);
+		let mut q: String = ui.data(|d| d.get_temp(filter_id)).unwrap_or_default();
+		let te = ui.add(egui::TextEdit::singleline(&mut q).hint_text(egui::RichText::new("фильтр: начните печатать имя").color(p.muted)).desired_width(pw));
+		if !te.has_focus() && q.is_empty() {
+			te.request_focus();
+		}
+		ui.data_mut(|d| d.insert_temp(filter_id, q.clone()));
+		let ql = q.trim().to_lowercase();
+		ui.add_space(4.0);
+		let open_id = popup_id.with("open");
+		let mut opened: std::collections::HashSet<String> = ui.data(|d| d.get_temp(open_id)).unwrap_or_else(|| files.get(sel.wrapping_sub(1)).map(|(k, _)| group(k)).into_iter().collect());
+		egui::ScrollArea::vertical().id_salt("file_list").auto_shrink([false, false]).max_height(600.0).show(ui, |ui| {
+			for (g, list) in &order {
+				let shown: Vec<usize> = list.iter().copied().filter(|&i| ql.is_empty() || short(&files[i].0).to_lowercase().contains(&ql)).collect();
+				if shown.is_empty() {
+					continue;
+				}
+				let is_open = !ql.is_empty() || opened.contains(g);
+				let (hr, hresp) = ui.allocate_exact_size(Vec2::new(pw - 14.0, 28.0), Sense::click());
+				if hresp.hovered() {
+					ui.painter().rect_filled(hr, 6, p.div2);
+				}
+				ui.painter().text(Pos2::new(hr.min.x + 6.0, hr.center().y + 1.0), Align2::LEFT_CENTER, format!("{} {g}  {}", if is_open { "▾" } else { "▸" }, shown.len()), f_semi(12.5), if hresp.hovered() { p.text } else { p.muted });
+				ui.painter().line_segment([Pos2::new(hr.min.x, hr.max.y - 0.5), Pos2::new(hr.max.x, hr.max.y - 0.5)], Stroke::new(1.0_f32, p.div));
+				if hresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && ql.is_empty() {
+					if !opened.remove(g) {
+						opened.insert(g.clone());
+					}
+				}
+				if !is_open {
+					continue;
+				}
+				for i in shown {
+					let tw = pw - 14.0;
+					let (r, rr) = ui.allocate_exact_size(Vec2::new(tw, 26.0), Sense::click());
+					let on = *sel == i + 1;
+					if rr.hovered() || on {
+						ui.painter().rect_filled(r, 6, if rr.hovered() { p.sel } else { p.div2 });
+					}
+					paint_text_clipped(ui, Rect::from_min_max(Pos2::new(r.min.x + 10.0, r.min.y), Pos2::new(r.max.x - 70.0, r.max.y)), &short(&files[i].0), font.clone(), p.text, Align2::LEFT_CENTER);
+					ui.painter().text(Pos2::new(r.max.x - 10.0, r.center().y), Align2::RIGHT_CENTER, files[i].1.to_string(), f_body(12.0), p.muted);
+					let rr = rr.on_hover_text(&files[i].0).on_hover_cursor(egui::CursorIcon::PointingHand);
+					if rr.clicked() {
+						if !on {
+							*sel = i + 1;
+							changed = true;
+						}
+						ui.memory_mut(|m| m.close_popup());
+					}
+				}
+			}
+		}).middle_scroll(ui);
+		ui.data_mut(|d| d.insert_temp(open_id, opened));
 	});
 	changed
 }
@@ -794,6 +1796,46 @@ impl raw_window_handle::HasDisplayHandle for Owner {
 fn with_owner(d: rfd::FileDialog) -> rfd::FileDialog {
 	let h = MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed);
 	if h != 0 { d.set_parent(&Owner(h)) } else { d }
+}
+
+pub fn pick_folder_with_files(start: &str, title: &str) -> Option<PathBuf> {
+	#[cfg(windows)]
+	{
+		use std::os::windows::ffi::{OsStrExt, OsStringExt};
+		use windows_sys::Win32::UI::Controls::Dialogs::*;
+		let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+		let mut name = vec![0u16; 4096];
+		let here = wide(tr("Эта папка", "This folder").as_ref());
+		name[..here.len()].copy_from_slice(&here);
+		let filter: Vec<u16> = format!("{}\0*.*\0\0", tr("Все файлы", "All files")).encode_utf16().collect();
+		let dir = wide(start.trim().as_ref());
+		let title = wide(title.as_ref());
+		let mut o: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+		o.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+		o.hwndOwner = MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed) as _;
+		o.lpstrFilter = filter.as_ptr();
+		o.lpstrFile = name.as_mut_ptr();
+		o.nMaxFile = name.len() as u32;
+		if std::path::Path::new(start.trim()).is_dir() {
+			o.lpstrInitialDir = dir.as_ptr();
+		}
+		o.lpstrTitle = title.as_ptr();
+		o.Flags = OFN_EXPLORER | OFN_NOVALIDATE | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_NOTESTFILECREATE;
+		if unsafe { GetOpenFileNameW(&mut o) } == 0 {
+			return None;
+		}
+		let n = name.iter().position(|&c| c == 0).unwrap_or(0);
+		picked_path(std::ffi::OsString::from_wide(&name[..n]).into())
+	}
+	#[cfg(not(windows))]
+	{
+		let _ = (start, title);
+		None
+	}
+}
+
+pub fn picked_path(p: PathBuf) -> Option<PathBuf> {
+	if p.exists() { Some(p) } else { p.parent().filter(|d| d.is_dir()).map(PathBuf::from) }
 }
 
 pub fn pick_folder(start: &str) -> Option<PathBuf> {
@@ -1024,4 +2066,258 @@ pub fn paint_tree(ui: &Ui, p: &Pal, r: Rect, lines: &[TreeLine]) {
 	if lines.len() > show {
 		clip.text(Pos2::new(r.min.x + 36.0, y + lh / 2.0), Align2::LEFT_CENTER, lformat!("… и ещё {}", "… and {} more", lines.len() - show), f_body(12.5), p.muted);
 	}
+}
+
+#[cfg(test)]
+pub struct Assets(pub PathBuf);
+
+#[cfg(test)]
+impl Assets {
+	pub fn of(near: &str) -> Assets {
+		Assets(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Файлы_рядом_с_программами").join(near).join("Значки"))
+	}
+	pub fn get(&self, name: &str) -> Option<Vec<u8>> {
+		["", "enemy.dat", "fish.dat"].iter().find_map(|s| std::fs::read(self.0.join(s).join(name)).ok())
+	}
+	pub fn use_it(self) {
+		crossbell_tool::pack::use_dir(&self.0);
+	}
+	pub fn check(&self, names: &[String]) {
+		if !self.0.is_dir() {
+			return;
+		}
+		let bad: Vec<&String> = names
+			.iter()
+			.filter(|n| match self.get(n) {
+				None => true,
+				Some(b) => (n.ends_with(".png") || n.ends_with(".webp")) && !(b.starts_with(b"\x89PNG") || b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP")),
+			})
+			.collect();
+		assert!(bad.is_empty(), "нет или не читаются в {}: {bad:?}", self.0.display());
+	}
+}
+
+#[cfg(test)]
+pub struct Shot {
+	pub ctx: egui::Context,
+	size: Vec2,
+	tex: std::collections::HashMap<egui::TextureId, Vec<ShotMip>>,
+	time: f64,
+	pub events: Vec<Vec<egui::Event>>,
+}
+
+#[cfg(test)]
+type ShotMip = (usize, usize, Vec<[f32; 4]>);
+
+#[cfg(test)]
+impl Shot {
+	pub fn new(size: Vec2) -> Shot {
+		Shot { ctx: egui::Context::default(), size, tex: Default::default(), time: 0.0, events: Vec::new() }
+	}
+
+	fn load(&mut self, id: egui::TextureId, d: &egui::epaint::ImageDelta) {
+		let (w, h) = (d.image.width(), d.image.height());
+		let px: Vec<[f32; 4]> = match &d.image {
+			egui::ImageData::Color(c) => c.pixels.iter().map(|p| p.to_array().map(|v| v as f32 / 255.0)).collect(),
+			egui::ImageData::Font(f) => f.srgba_pixels(None).map(|p| p.to_array().map(|v| v as f32 / 255.0)).collect(),
+		};
+		let mut base = match (d.pos, self.tex.get(&id)) {
+			(Some([x, y]), Some(m)) => {
+				let mut b = m[0].clone();
+				for r in 0..h {
+					b.2[(y + r) * b.0 + x..(y + r) * b.0 + x + w].copy_from_slice(&px[r * w..(r + 1) * w]);
+				}
+				b
+			}
+			_ => (w, h, px),
+		};
+		let mut mips = Vec::new();
+		while base.0 > 1 && base.1 > 1 && mips.len() < 6 {
+			let (w2, h2) = (base.0 / 2, base.1 / 2);
+			let small = (0..h2 * w2)
+				.map(|i| {
+					let (x, y) = (i % w2 * 2, i / w2 * 2);
+					let q = |x: usize, y: usize| base.2[y * base.0 + x];
+					let (a, b, c, d) = (q(x, y), q(x + 1, y), q(x, y + 1), q(x + 1, y + 1));
+					std::array::from_fn(|k| (a[k] + b[k] + c[k] + d[k]) / 4.0)
+				})
+				.collect();
+			mips.push(std::mem::replace(&mut base, (w2, h2, small)));
+		}
+		mips.push(base);
+		self.tex.insert(id, mips);
+	}
+
+	pub fn frames(&mut self, n: usize, mut run: impl FnMut(&egui::Context)) -> image::RgbaImage {
+		let mut last = None;
+		for _ in 0..n {
+			self.time += 1.0;
+			let events = if self.events.is_empty() { Vec::new() } else { self.events.remove(0) };
+			let input = egui::RawInput { max_texture_side: Some(16_384), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
+			let out = self.ctx.run(input, |ctx| run(ctx));
+			for (id, d) in &out.textures_delta.set {
+				self.load(*id, d);
+			}
+			last = Some(out);
+		}
+		let out = last.expect("хотя бы один кадр");
+		let k = out.pixels_per_point;
+		let (w, h) = (self.size.x as usize, self.size.y as usize);
+		let mut buf = vec![[0.0f32; 4]; w * h];
+		for prim in self.ctx.tessellate(out.shapes, k) {
+			let egui::epaint::Primitive::Mesh(m) = prim.primitive else { continue };
+			let Some(mips) = self.tex.get(&m.texture_id) else { continue };
+			let clip = prim.clip_rect * k;
+			for t in m.indices.chunks(3) {
+				let v: Vec<_> = t.iter().map(|&i| m.vertices[i as usize]).collect();
+				let p: Vec<Pos2> = v.iter().map(|v| v.pos * k).collect();
+				let q: Vec<(i64, i64)> = p.iter().map(|p| ((p.x * 256.0).round() as i64, (p.y * 256.0).round() as i64)).collect();
+				let area2 = (q[1].0 - q[0].0) * (q[2].1 - q[0].1) - (q[1].1 - q[0].1) * (q[2].0 - q[0].0);
+				if area2 == 0 {
+					continue;
+				}
+				let (sign, area) = (area2.signum(), area2 as f32 / 65536.0);
+				let uv = |a: usize, b: usize| (v[b].uv - v[a].uv) * Vec2::new(mips[0].0 as f32, mips[0].1 as f32);
+				let uva = (uv(0, 1).x * uv(0, 2).y - uv(0, 1).y * uv(0, 2).x).abs();
+				let lod = ((uva / area.abs()).sqrt().max(1.0).log2().round() as usize).min(mips.len() - 1);
+				let (tw, th, px) = &mips[lod];
+				let bb = Rect::from_points(&p).intersect(clip).intersect(Rect::from_min_size(Pos2::ZERO, self.size));
+				for y in bb.min.y.floor().max(0.0) as usize..(bb.max.y.ceil() as usize).min(h) {
+					for x in bb.min.x.floor().max(0.0) as usize..(bb.max.x.ceil() as usize).min(w) {
+						let c = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+						if !clip.contains(c) {
+							continue;
+						}
+						let (cx, cy) = (x as i64 * 256 + 128, y as i64 * 256 + 128);
+						let edge = |a: (i64, i64), b: (i64, i64)| {
+							let w = ((b.0 - a.0) * (cy - a.1) - (b.1 - a.1) * (cx - a.0)) * sign;
+							let (dx, dy) = ((b.0 - a.0) * sign, (b.1 - a.1) * sign);
+							(w, w > 0 || w == 0 && (dy < 0 || dy == 0 && dx > 0))
+						};
+						let (w2, i2) = edge(q[0], q[1]);
+						let (w0, i0) = edge(q[1], q[2]);
+						let (w1, i1) = edge(q[2], q[0]);
+						if !(i0 && i1 && i2) {
+							continue;
+						}
+						let sum = (w0 + w1 + w2) as f32;
+						let (b0, b1, b2) = (w0 as f32 / sum, w1 as f32 / sum, w2 as f32 / sum);
+						let (u, vv) = (v[0].uv.x * b0 + v[1].uv.x * b1 + v[2].uv.x * b2, v[0].uv.y * b0 + v[1].uv.y * b1 + v[2].uv.y * b2);
+						let (fx, fy) = ((u * *tw as f32 - 0.5).clamp(0.0, *tw as f32 - 1.0), (vv * *th as f32 - 0.5).clamp(0.0, *th as f32 - 1.0));
+						let (x0, y0) = (fx as usize, fy as usize);
+						let (x1, y1) = ((x0 + 1).min(tw - 1), (y0 + 1).min(th - 1));
+						let (dx, dy) = (fx - x0 as f32, fy - y0 as f32);
+						let dst = &mut buf[y * w + x];
+						let col: [f32; 4] = std::array::from_fn(|k| {
+							let s = (px[y0 * tw + x0][k] * (1.0 - dx) + px[y0 * tw + x1][k] * dx) * (1.0 - dy) + (px[y1 * tw + x0][k] * (1.0 - dx) + px[y1 * tw + x1][k] * dx) * dy;
+							s * (v[0].color.to_array()[k] as f32 * b0 + v[1].color.to_array()[k] as f32 * b1 + v[2].color.to_array()[k] as f32 * b2) / 255.0
+						});
+						for k in 0..4 {
+							dst[k] = col[k] + dst[k] * (1.0 - col[3]);
+						}
+					}
+				}
+			}
+		}
+		image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
+			let c = buf[y as usize * w + x as usize];
+			image::Rgba([c[0], c[1], c[2], 1.0].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8))
+		})
+	}
+}
+
+#[cfg(test)]
+#[test]
+fn autoscroll_shot() {
+	let Ok(out) = std::env::var("KISEKI_SHOT") else { return };
+	let mut shot = Shot::new(Vec2::new(240.0, 120.0));
+	let img = shot.frames(2, |ctx| {
+		egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(27, 42, 68))).show(ctx, |ui| {
+			let pt = ui.painter();
+			pt.rect_filled(Rect::from_min_size(Pos2::new(0.0, 60.0), Vec2::new(240.0, 60.0)), 0, Color32::from_rgb(240, 240, 240));
+			for (y, _) in [(30.0, 0), (90.0, 1)] {
+				paint_autoscroll(pt, Pos2::new(40.0, y), None, 12.0);
+				paint_autoscroll(pt, Pos2::new(120.0, y - 40.0), Some(Pos2::new(120.0, y - 6.0)), 12.0);
+				paint_autoscroll(pt, Pos2::new(200.0, y + 40.0), Some(Pos2::new(200.0, y + 6.0)), 12.0);
+			}
+		});
+	});
+	let big = image::imageops::resize(&img, img.width() * 4, img.height() * 4, image::imageops::FilterType::Nearest);
+	big.save(std::path::Path::new(&out).join("autoscroll.png")).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn file_picker_shot() {
+	let Ok(out) = std::env::var("KISEKI_SHOT") else { return };
+	let dark = std::env::var("KISEKI_THEME").is_ok_and(|t| t == "dark");
+	let p = Pal::get(dark);
+	let mut files: Vec<(String, usize)> = ["t_item", "t_name", "t_quest", "t_magic", "t_shop"].iter().map(|n| (format!("table_en/{n}.tbl"), 120)).collect();
+	files.extend((0..30).map(|i| (format!("scena/t{:04}.json", 1000 + i * 10), 40 + i)));
+	files.extend(["battle/btl0001.json", "battle/btl0002.json"].map(|f| (f.to_string(), 12)));
+	let mut sel = 2;
+	let mut shot = Shot::new(Vec2::new(620.0, 720.0));
+	setup_fonts(&shot.ctx);
+	apply_visuals(&shot.ctx, &p);
+	let mut first = true;
+	let img = shot.frames(4, |ctx| {
+		egui::CentralPanel::default().show(ctx, |ui| {
+			if first {
+				ui.memory_mut(|m| m.open_popup(ui.id().with("file").with("files")));
+				first = false;
+			}
+			file_picker(ui, &p, "file", &files, &mut sel, 360.0, 30.0);
+		});
+	});
+	img.save(std::path::Path::new(&out).join("file_picker.png")).unwrap();
+}
+
+pub fn text_menu(resp: &Response, id: egui::Id, text: &mut String, edit: bool) -> bool {
+	let mut out: Option<(String, usize)> = None;
+	let cur: &str = text;
+	resp.context_menu(|ui| {
+		let ctx = ui.ctx().clone();
+		if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+			ui.close_menu();
+			return;
+		}
+		let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+		let chars: Vec<char> = cur.chars().collect();
+		let (a, b) = st.cursor.char_range().map_or((chars.len(), chars.len()), |r| {
+			let (x, y) = (r.primary.index.min(chars.len()), r.secondary.index.min(chars.len()));
+			(x.min(y), x.max(y))
+		});
+		let sel: String = chars[a..b].iter().collect();
+		let item = |ui: &mut Ui, t: &str, on: bool| ui.add_enabled(on, egui::Button::new(t).frame(false)).clicked();
+		if edit && item(ui, tr("Вырезать", "Cut"), a < b) {
+			ctx.copy_text(sel.clone());
+			out = Some((chars[..a].iter().chain(&chars[b..]).collect(), a));
+			ui.close_menu();
+		}
+		if item(ui, tr("Копировать", "Copy"), a < b || !edit) {
+			ctx.copy_text(if a < b { sel.clone() } else { cur.to_string() });
+			ui.close_menu();
+		}
+		if edit && item(ui, tr("Вставить", "Paste"), true) {
+			if let Some(clip) = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
+				let clip = clip.replace(['\r', '\n'], " ");
+				let n = clip.chars().count();
+				out = Some((chars[..a].iter().copied().chain(clip.chars()).chain(chars[b..].iter().copied()).collect(), a + n));
+			}
+			ui.close_menu();
+		}
+		if item(ui, tr("Выделить всё", "Select all"), !chars.is_empty()) {
+			st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(chars.len()))));
+			ctx.memory_mut(|m| m.request_focus(id));
+			st.store(&ctx, id);
+			ui.close_menu();
+		}
+	});
+	let Some((new, at)) = out else { return false };
+	*text = new;
+	let ctx = &resp.ctx;
+	let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+	st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+	st.store(ctx, id);
+	true
 }

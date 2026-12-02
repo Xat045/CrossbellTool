@@ -166,7 +166,7 @@ fn folder_items(v: Vec<crossbell_tool::crossbell::jobs::Ed7Folder>, mode: Mode) 
 			let lang = if us || (f.scenes == 0 && f.tables > 0 && f.tables_us == f.tables) {
 				tr("Английские файлы", "English files")
 			} else if f.tables_us > 0 {
-				tr("Японские и английские файлы", "Japanese and English files")
+				tr("Английские и японские файлы", "English and Japanese files")
 			} else if text {
 				tr("Японские файлы", "Japanese files")
 			} else if keys.contains(&format!("{}_us", f.key)) {
@@ -483,7 +483,7 @@ impl Picker {
 						ui.painter().rect_filled(hr, 7, p.div2);
 					}
 					let state = if on == 0 { 0 } else if on == idx.len() { 1 } else { 2 };
-					tri_box(ui, Rect::from_center_size(Pos2::new(hr.min.x + 21.0, hr.center().y), Vec2::splat(18.0)), state, p);
+					tri_box(ui, Rect::from_center_size(Pos2::new(hr.min.x + 21.0, hr.center().y), Vec2::splat(18.0)), state);
 					let title = groups()[g].0.to_uppercase();
 					let tg = ui.fonts(|f| f.layout_job(caps_job(&title, p.muted)));
 					let tw = tg.size().x;
@@ -506,13 +506,14 @@ impl Picker {
 						let has_lang = !it.lang.is_empty();
 						let rh = if has_lang { 62.0 } else { 46.0 };
 						let (rr, resp) = ui.allocate_exact_size(Vec2::new(rw, rh), Sense::click());
+						let rr = rr.shrink2(Vec2::new(0.0, 1.5));
 						let bg = if it.on { p.sel.gamma_multiply(if p.dark { 0.6 } else { 0.55 }) } else { Color32::TRANSPARENT };
 						ui.painter().rect_filled(rr, 8, if resp.hovered() && !it.on { p.div2 } else { bg });
-						tri_box(ui, Rect::from_center_size(Pos2::new(rr.min.x + 49.0, rr.center().y), Vec2::splat(18.0)), if it.on { 1 } else { 0 }, p);
+						tri_box(ui, Rect::from_center_size(Pos2::new(rr.min.x + 49.0, rr.center().y), Vec2::splat(18.0)), if it.on { 1 } else { 0 });
 						let tx = rr.min.x + 70.0;
 						let right_w = 130.0;
 						let tr = Rect::from_min_max(Pos2::new(tx, rr.min.y), Pos2::new(rr.max.x - right_w, rr.max.y));
-						let mut ty = rr.min.y + 8.0;
+						let mut ty = rr.min.y + 5.5;
 						paint_text_clipped(ui, Rect::from_min_size(Pos2::new(tx, ty), Vec2::new(tr.width(), 18.0)), &it.name, f_mono(13.0), p.text, Align2::LEFT_CENTER);
 						ty += 18.0;
 						if has_lang {
@@ -528,7 +529,7 @@ impl Picker {
 					}
 				}
 				ui.add_space(10.0);
-			});
+			}).middle_scroll(&lu);
 			}
 
 			let n_on = self.n_on();
@@ -627,15 +628,6 @@ fn fmt_card(ui: &mut egui::Ui, painter: &egui::Painter, p: &Pal, cr: Rect, id: (
 	resp.clicked()
 }
 
-fn tri_box(ui: &egui::Ui, b: Rect, state: u8, p: &Pal) {
-	if state == 0 {
-		ui.painter().rect(b, 5, Color32::TRANSPARENT, Stroke::new(1.5, p.muted), StrokeKind::Inside);
-	} else {
-		ui.painter().rect_filled(b, 5, p.accent);
-		if state == 1 {
-			paint_icon(ui, "check", b.shrink(2.5), p.on_accent);
-		} else {
-			ui.painter().rect_filled(Rect::from_center_size(b.center(), Vec2::new(8.0, 2.0)), 1, p.on_accent);
-		}
-	}
+fn tri_box(ui: &egui::Ui, b: Rect, state: u8) {
+	tick_mark(ui.painter(), b, [0, 2, 1][state.min(2) as usize]);
 }
