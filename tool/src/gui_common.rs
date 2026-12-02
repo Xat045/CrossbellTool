@@ -255,8 +255,6 @@ impl Pal {
 		}
 	}
 	pub fn get(dark: bool) -> Pal {
-		#[cfg(test)]
-		let dark = std::env::var("KISEKI_THEME").map_or(dark, |t| t == "dark");
 		if dark { Pal::graphite() } else { Pal::light() }
 	}
 }
@@ -1208,7 +1206,7 @@ pub fn slot_search(ui: &mut Ui, p: &Pal, id: &str, q: &mut String, found: usize,
 	}
 	let (info, _) = ui.allocate_exact_size(Vec2::new(w, if q.is_empty() { 2.0 } else { 22.0 }), Sense::hover());
 	if !q.is_empty() {
-		ui.painter().text(Pos2::new(info.min.x + 6.0, info.center().y), Align2::LEFT_CENTER, if ui_en() { format!("found {found} of {total}") } else { format!("найдено {found} из {total}") }, f_body(11.5), p.muted);
+		ui.painter().text(Pos2::new(info.min.x + 6.0, info.center().y), Align2::LEFT_CENTER, lformat!("найдено {found} из {total}", "found {found} of {total}"), f_body(11.5), p.muted);
 	}
 	changed
 }
@@ -1541,18 +1539,18 @@ pub fn file_picker(ui: &mut Ui, p: &Pal, id: &str, files: &[(String, usize)], se
 	}
 	let group = |k: &str| -> String {
 		if is_table(k) {
-			"Таблицы".to_string()
+			tr("Таблицы", "Tables").to_string()
 		} else if k.ends_with(".json") {
 			format!("JSON · {}", k.split('/').next().unwrap_or(""))
 		} else {
-			"Другое".to_string()
+			tr("Другое", "Other").to_string()
 		}
 	};
 	let label = files.get(sel.wrapping_sub(1)).map(|(k, n)| format!("{}  ({n})", short(k)));
 	let r = Rect::from_min_max(Pos2::new(rect.min.x + 12.0, rect.min.y), Pos2::new(rect.max.x - 28.0, rect.max.y));
 	match &label {
 		Some(t) => paint_text_clipped(ui, r, t, font.clone(), p.text, Align2::LEFT_CENTER),
-		None => paint_text_clipped(ui, r, "выберите таблицу или файл", font.clone(), p.muted, Align2::LEFT_CENTER),
+		None => paint_text_clipped(ui, r, tr("выберите таблицу или файл", "choose a table or file"), font.clone(), p.muted, Align2::LEFT_CENTER),
 	}
 	let c = Pos2::new(rect.max.x - 15.0, rect.center().y);
 	ui.painter().add(egui::Shape::line(vec![Pos2::new(c.x - 4.0, c.y - 2.0), Pos2::new(c.x, c.y + 2.0), Pos2::new(c.x + 4.0, c.y - 2.0)], Stroke::new(1.5_f32, p.text)));
@@ -1568,7 +1566,7 @@ pub fn file_picker(ui: &mut Ui, p: &Pal, id: &str, files: &[(String, usize)], se
 			None => order.push((g, vec![i])),
 		}
 	}
-	let rank = |g: &str| if g == "Таблицы" { (0, String::new()) } else if g == "JSON · scena" { (1, String::new()) } else if g.starts_with("JSON") { (2, g.to_string()) } else { (3, g.to_string()) };
+	let rank = |g: &str| if g == tr("Таблицы", "Tables") { (0, String::new()) } else if g == "JSON · scena" { (1, String::new()) } else if g.starts_with("JSON") { (2, g.to_string()) } else { (3, g.to_string()) };
 	order.sort_by_key(|x| rank(&x.0));
 	for g in &mut order {
 		g.1.sort_by_key(|&i| short(&files[i].0));
@@ -1577,7 +1575,7 @@ pub fn file_picker(ui: &mut Ui, p: &Pal, id: &str, files: &[(String, usize)], se
 		let pw = width.max(480.0) - 12.0;
 		ui.set_width(pw);
 		let mut q: String = ui.data(|d| d.get_temp(filter_id)).unwrap_or_default();
-		let te = ui.add(egui::TextEdit::singleline(&mut q).hint_text(egui::RichText::new("фильтр: начните печатать имя").color(p.muted)).desired_width(pw));
+		let te = ui.add(egui::TextEdit::singleline(&mut q).hint_text(egui::RichText::new(tr("фильтр: начните печатать имя", "filter: start typing a name")).color(p.muted)).desired_width(pw));
 		if !te.has_focus() && q.is_empty() {
 			te.request_focus();
 		}
@@ -2066,210 +2064,6 @@ pub fn paint_tree(ui: &Ui, p: &Pal, r: Rect, lines: &[TreeLine]) {
 	if lines.len() > show {
 		clip.text(Pos2::new(r.min.x + 36.0, y + lh / 2.0), Align2::LEFT_CENTER, lformat!("… и ещё {}", "… and {} more", lines.len() - show), f_body(12.5), p.muted);
 	}
-}
-
-#[cfg(test)]
-pub struct Assets(pub PathBuf);
-
-#[cfg(test)]
-impl Assets {
-	pub fn of(near: &str) -> Assets {
-		Assets(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Файлы_рядом_с_программами").join(near).join("Значки"))
-	}
-	pub fn get(&self, name: &str) -> Option<Vec<u8>> {
-		["", "enemy.dat", "fish.dat"].iter().find_map(|s| std::fs::read(self.0.join(s).join(name)).ok())
-	}
-	pub fn use_it(self) {
-		crossbell_tool::pack::use_dir(&self.0);
-	}
-	pub fn check(&self, names: &[String]) {
-		if !self.0.is_dir() {
-			return;
-		}
-		let bad: Vec<&String> = names
-			.iter()
-			.filter(|n| match self.get(n) {
-				None => true,
-				Some(b) => (n.ends_with(".png") || n.ends_with(".webp")) && !(b.starts_with(b"\x89PNG") || b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP")),
-			})
-			.collect();
-		assert!(bad.is_empty(), "нет или не читаются в {}: {bad:?}", self.0.display());
-	}
-}
-
-#[cfg(test)]
-pub struct Shot {
-	pub ctx: egui::Context,
-	size: Vec2,
-	tex: std::collections::HashMap<egui::TextureId, Vec<ShotMip>>,
-	time: f64,
-	pub events: Vec<Vec<egui::Event>>,
-}
-
-#[cfg(test)]
-type ShotMip = (usize, usize, Vec<[f32; 4]>);
-
-#[cfg(test)]
-impl Shot {
-	pub fn new(size: Vec2) -> Shot {
-		Shot { ctx: egui::Context::default(), size, tex: Default::default(), time: 0.0, events: Vec::new() }
-	}
-
-	fn load(&mut self, id: egui::TextureId, d: &egui::epaint::ImageDelta) {
-		let (w, h) = (d.image.width(), d.image.height());
-		let px: Vec<[f32; 4]> = match &d.image {
-			egui::ImageData::Color(c) => c.pixels.iter().map(|p| p.to_array().map(|v| v as f32 / 255.0)).collect(),
-			egui::ImageData::Font(f) => f.srgba_pixels(None).map(|p| p.to_array().map(|v| v as f32 / 255.0)).collect(),
-		};
-		let mut base = match (d.pos, self.tex.get(&id)) {
-			(Some([x, y]), Some(m)) => {
-				let mut b = m[0].clone();
-				for r in 0..h {
-					b.2[(y + r) * b.0 + x..(y + r) * b.0 + x + w].copy_from_slice(&px[r * w..(r + 1) * w]);
-				}
-				b
-			}
-			_ => (w, h, px),
-		};
-		let mut mips = Vec::new();
-		while base.0 > 1 && base.1 > 1 && mips.len() < 6 {
-			let (w2, h2) = (base.0 / 2, base.1 / 2);
-			let small = (0..h2 * w2)
-				.map(|i| {
-					let (x, y) = (i % w2 * 2, i / w2 * 2);
-					let q = |x: usize, y: usize| base.2[y * base.0 + x];
-					let (a, b, c, d) = (q(x, y), q(x + 1, y), q(x, y + 1), q(x + 1, y + 1));
-					std::array::from_fn(|k| (a[k] + b[k] + c[k] + d[k]) / 4.0)
-				})
-				.collect();
-			mips.push(std::mem::replace(&mut base, (w2, h2, small)));
-		}
-		mips.push(base);
-		self.tex.insert(id, mips);
-	}
-
-	pub fn frames(&mut self, n: usize, mut run: impl FnMut(&egui::Context)) -> image::RgbaImage {
-		let mut last = None;
-		for _ in 0..n {
-			self.time += 1.0;
-			let events = if self.events.is_empty() { Vec::new() } else { self.events.remove(0) };
-			let input = egui::RawInput { max_texture_side: Some(16_384), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
-			let out = self.ctx.run(input, |ctx| run(ctx));
-			for (id, d) in &out.textures_delta.set {
-				self.load(*id, d);
-			}
-			last = Some(out);
-		}
-		let out = last.expect("хотя бы один кадр");
-		let k = out.pixels_per_point;
-		let (w, h) = (self.size.x as usize, self.size.y as usize);
-		let mut buf = vec![[0.0f32; 4]; w * h];
-		for prim in self.ctx.tessellate(out.shapes, k) {
-			let egui::epaint::Primitive::Mesh(m) = prim.primitive else { continue };
-			let Some(mips) = self.tex.get(&m.texture_id) else { continue };
-			let clip = prim.clip_rect * k;
-			for t in m.indices.chunks(3) {
-				let v: Vec<_> = t.iter().map(|&i| m.vertices[i as usize]).collect();
-				let p: Vec<Pos2> = v.iter().map(|v| v.pos * k).collect();
-				let q: Vec<(i64, i64)> = p.iter().map(|p| ((p.x * 256.0).round() as i64, (p.y * 256.0).round() as i64)).collect();
-				let area2 = (q[1].0 - q[0].0) * (q[2].1 - q[0].1) - (q[1].1 - q[0].1) * (q[2].0 - q[0].0);
-				if area2 == 0 {
-					continue;
-				}
-				let (sign, area) = (area2.signum(), area2 as f32 / 65536.0);
-				let uv = |a: usize, b: usize| (v[b].uv - v[a].uv) * Vec2::new(mips[0].0 as f32, mips[0].1 as f32);
-				let uva = (uv(0, 1).x * uv(0, 2).y - uv(0, 1).y * uv(0, 2).x).abs();
-				let lod = ((uva / area.abs()).sqrt().max(1.0).log2().round() as usize).min(mips.len() - 1);
-				let (tw, th, px) = &mips[lod];
-				let bb = Rect::from_points(&p).intersect(clip).intersect(Rect::from_min_size(Pos2::ZERO, self.size));
-				for y in bb.min.y.floor().max(0.0) as usize..(bb.max.y.ceil() as usize).min(h) {
-					for x in bb.min.x.floor().max(0.0) as usize..(bb.max.x.ceil() as usize).min(w) {
-						let c = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
-						if !clip.contains(c) {
-							continue;
-						}
-						let (cx, cy) = (x as i64 * 256 + 128, y as i64 * 256 + 128);
-						let edge = |a: (i64, i64), b: (i64, i64)| {
-							let w = ((b.0 - a.0) * (cy - a.1) - (b.1 - a.1) * (cx - a.0)) * sign;
-							let (dx, dy) = ((b.0 - a.0) * sign, (b.1 - a.1) * sign);
-							(w, w > 0 || w == 0 && (dy < 0 || dy == 0 && dx > 0))
-						};
-						let (w2, i2) = edge(q[0], q[1]);
-						let (w0, i0) = edge(q[1], q[2]);
-						let (w1, i1) = edge(q[2], q[0]);
-						if !(i0 && i1 && i2) {
-							continue;
-						}
-						let sum = (w0 + w1 + w2) as f32;
-						let (b0, b1, b2) = (w0 as f32 / sum, w1 as f32 / sum, w2 as f32 / sum);
-						let (u, vv) = (v[0].uv.x * b0 + v[1].uv.x * b1 + v[2].uv.x * b2, v[0].uv.y * b0 + v[1].uv.y * b1 + v[2].uv.y * b2);
-						let (fx, fy) = ((u * *tw as f32 - 0.5).clamp(0.0, *tw as f32 - 1.0), (vv * *th as f32 - 0.5).clamp(0.0, *th as f32 - 1.0));
-						let (x0, y0) = (fx as usize, fy as usize);
-						let (x1, y1) = ((x0 + 1).min(tw - 1), (y0 + 1).min(th - 1));
-						let (dx, dy) = (fx - x0 as f32, fy - y0 as f32);
-						let dst = &mut buf[y * w + x];
-						let col: [f32; 4] = std::array::from_fn(|k| {
-							let s = (px[y0 * tw + x0][k] * (1.0 - dx) + px[y0 * tw + x1][k] * dx) * (1.0 - dy) + (px[y1 * tw + x0][k] * (1.0 - dx) + px[y1 * tw + x1][k] * dx) * dy;
-							s * (v[0].color.to_array()[k] as f32 * b0 + v[1].color.to_array()[k] as f32 * b1 + v[2].color.to_array()[k] as f32 * b2) / 255.0
-						});
-						for k in 0..4 {
-							dst[k] = col[k] + dst[k] * (1.0 - col[3]);
-						}
-					}
-				}
-			}
-		}
-		image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
-			let c = buf[y as usize * w + x as usize];
-			image::Rgba([c[0], c[1], c[2], 1.0].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8))
-		})
-	}
-}
-
-#[cfg(test)]
-#[test]
-fn autoscroll_shot() {
-	let Ok(out) = std::env::var("KISEKI_SHOT") else { return };
-	let mut shot = Shot::new(Vec2::new(240.0, 120.0));
-	let img = shot.frames(2, |ctx| {
-		egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(27, 42, 68))).show(ctx, |ui| {
-			let pt = ui.painter();
-			pt.rect_filled(Rect::from_min_size(Pos2::new(0.0, 60.0), Vec2::new(240.0, 60.0)), 0, Color32::from_rgb(240, 240, 240));
-			for (y, _) in [(30.0, 0), (90.0, 1)] {
-				paint_autoscroll(pt, Pos2::new(40.0, y), None, 12.0);
-				paint_autoscroll(pt, Pos2::new(120.0, y - 40.0), Some(Pos2::new(120.0, y - 6.0)), 12.0);
-				paint_autoscroll(pt, Pos2::new(200.0, y + 40.0), Some(Pos2::new(200.0, y + 6.0)), 12.0);
-			}
-		});
-	});
-	let big = image::imageops::resize(&img, img.width() * 4, img.height() * 4, image::imageops::FilterType::Nearest);
-	big.save(std::path::Path::new(&out).join("autoscroll.png")).unwrap();
-}
-
-#[cfg(test)]
-#[test]
-fn file_picker_shot() {
-	let Ok(out) = std::env::var("KISEKI_SHOT") else { return };
-	let dark = std::env::var("KISEKI_THEME").is_ok_and(|t| t == "dark");
-	let p = Pal::get(dark);
-	let mut files: Vec<(String, usize)> = ["t_item", "t_name", "t_quest", "t_magic", "t_shop"].iter().map(|n| (format!("table_en/{n}.tbl"), 120)).collect();
-	files.extend((0..30).map(|i| (format!("scena/t{:04}.json", 1000 + i * 10), 40 + i)));
-	files.extend(["battle/btl0001.json", "battle/btl0002.json"].map(|f| (f.to_string(), 12)));
-	let mut sel = 2;
-	let mut shot = Shot::new(Vec2::new(620.0, 720.0));
-	setup_fonts(&shot.ctx);
-	apply_visuals(&shot.ctx, &p);
-	let mut first = true;
-	let img = shot.frames(4, |ctx| {
-		egui::CentralPanel::default().show(ctx, |ui| {
-			if first {
-				ui.memory_mut(|m| m.open_popup(ui.id().with("file").with("files")));
-				first = false;
-			}
-			file_picker(ui, &p, "file", &files, &mut sel, 360.0, 30.0);
-		});
-	});
-	img.save(std::path::Path::new(&out).join("file_picker.png")).unwrap();
 }
 
 pub fn text_menu(resp: &Response, id: egui::Id, text: &mut String, edit: bool) -> bool {

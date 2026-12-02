@@ -19,7 +19,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 	("compare.rs", "Японск", "column header recognised in the user's .xlsx dictionary"),
 ];
 
-const OK_BEFORE: &[&str] = &["tr(", "lformat!(", "lprintln!(", "leprintln!("];
+const OK_BEFORE: &[&str] = &["tr(", "trn(", "lformat!(", "lprintln!(", "leprintln!("];
 
 fn has_cyrillic(s: &str) -> bool {
 	s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
