@@ -33,6 +33,8 @@ CrossbellTool:
 
 ![Выбор файлов для разборки](docs/screenshot_tool_files.jpg)
 
+![Выбор формата файлов: текстуры, таблицы, файлы без текста](docs/screenshot_tool_format.jpg)
+
 ![Выбор структуры папок проекта](docs/screenshot_tool_folders.jpg)
 
 CrossbellCompare:

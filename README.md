@@ -31,6 +31,8 @@ CrossbellTool:
 
 ![Choosing what to decompile](docs/screenshot_tool_files.jpg)
 
+![Choosing the file format: textures, tables, files without text](docs/screenshot_tool_format.jpg)
+
 ![Choosing the project folder structure](docs/screenshot_tool_folders.jpg)
 
 CrossbellCompare:
