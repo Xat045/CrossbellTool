@@ -47,6 +47,7 @@ pub struct Top {
 
 #[derive(Clone, syn_derive::Parse, syn_derive::ToTokens)]
 #[parse(prefix = syn::Attribute::parse_outer)]
+#[allow(clippy::enum_variant_names)]
 pub enum Def {
 	#[parse(peek_func = |i| i.peek(kw::skip) && i.peek2(Token![!]))]
 	Skip(DefSkip),

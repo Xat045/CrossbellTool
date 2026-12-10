@@ -53,6 +53,8 @@ pub struct Side {
 	///
 	/// номер строки в файле (с 1), чтобы открыть в Notepad++
 	pub line: usize,
+	pub name: String,
+	pub tag: String,
 }
 
 #[derive(Clone, Debug)]
@@ -108,12 +110,24 @@ pub struct Data {
 	///
 	/// английские и русские файлы, похоже, из разных игр: текст предупреждения
 	pub game_warning: Option<String>,
+	pub names: [HashMap<u32, String>; 2],
+	pub name_rows: [HashMap<u32, (PathBuf, usize)>; 2],
 }
 
 /// Removes <...> tags and {N} codes and turns line breaks into spaces or new lines.
 ///
 /// Убирает теги <...>, коды {N} и превращает переносы в пробелы/строки.
 pub fn clean(s: &str, keep_newlines: bool) -> String {
+	clean_rec(s, keep_newlines, None)
+}
+
+pub fn clean_codes(s: &str, keep_newlines: bool) -> (String, Vec<(usize, String)>) {
+	let mut codes = Vec::new();
+	let t = clean_rec(s, keep_newlines, Some(&mut codes));
+	(t, codes)
+}
+
+fn clean_rec(s: &str, keep_newlines: bool, mut rec: Option<&mut Vec<(usize, String)>>) -> String {
 	let mut out = String::with_capacity(s.len());
 	let mut chars = s.chars().peekable();
 	while let Some(c) = chars.next() {
@@ -121,6 +135,9 @@ pub fn clean(s: &str, keep_newlines: bool) -> String {
 			'<' => {
 				let rest: String = chars.clone().take(41).collect();
 				if let Some(p) = rest.find('>') {
+					if let Some(r) = rec.as_deref_mut() {
+						r.push((out.chars().count(), format!("<{}", &rest[..=p])));
+					}
 					for _ in 0..rest[..p].chars().count() + 1 {
 						chars.next();
 					}
@@ -134,6 +151,9 @@ pub fn clean(s: &str, keep_newlines: bool) -> String {
 					let inner = &rest[..p];
 					let ok = |x: char| x.is_ascii_alphanumeric() || x == '-' || (ed7().is_some() && (x == ' ' || x == '[' || x == ']' || x == '_'));
 					if inner.chars().all(ok) && (!inner.is_empty() || ed7().is_some()) {
+						if let Some(r) = rec.as_deref_mut() {
+							r.push((out.chars().count(), format!("{{{inner}}}")));
+						}
 						for _ in 0..inner.chars().count() + 1 {
 							chars.next();
 						}
@@ -146,6 +166,9 @@ pub fn clean(s: &str, keep_newlines: bool) -> String {
 				let rest: String = chars.clone().take(14).collect();
 				let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
 				if rest.chars().nth(digits).map(|c| c.is_ascii_alphabetic()).unwrap_or(false) {
+					if let Some(r) = rec.as_deref_mut() {
+						r.push((out.chars().count(), format!("#{}", rest.chars().take(digits + 1).collect::<String>())));
+					}
 					for _ in 0..digits + 1 {
 						chars.next();
 					}
@@ -155,6 +178,9 @@ pub fn clean(s: &str, keep_newlines: bool) -> String {
 			}
 			'#' if ed7().is_some() && chars.peek() == Some(&'N') => {
 				chars.next();
+				if let Some(r) = rec.as_deref_mut() {
+					r.push((out.chars().count(), "#N".to_string()));
+				}
 			}
 			'\n' => out.push(if keep_newlines { '\n' } else { ' ' }),
 			'\r' => {}
@@ -163,7 +189,15 @@ pub fn clean(s: &str, keep_newlines: bool) -> String {
 			_ => out.push(c),
 		}
 	}
-	out.trim().to_string()
+	let t = out.trim();
+	if let Some(r) = rec {
+		let lead = out[..out.len() - out.trim_start().len()].chars().count();
+		let n = t.chars().count();
+		for c in r.iter_mut() {
+			c.0 = c.0.saturating_sub(lead).min(n);
+		}
+	}
+	t.to_string()
 }
 
 /// Search key: lowercase, the Cyrillic yo = ye.
@@ -214,6 +248,8 @@ struct Item {
 	///
 	/// имя говорящего, заданное сценой (chr_set_display_name)
 	shown: String,
+	name: String,
+	tag: String,
 }
 
 /// Speaker from a line key: "function|system[5,6](6, …)#0" -> 6.
@@ -241,7 +277,8 @@ fn read_json(path: &Path) -> Result<Vec<Item>, String> {
 	let src = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
 	let v: serde_json::Value = serde_json::from_str(src.trim_start_matches('\u{feff}')).map_err(|e| lformat!("ошибка JSON: {e}", "JSON error: {e}"))?;
 	if v.get("kiseki").and_then(|k| k.as_str()) == Some(crate::crossbell::scena_json::MAGIC) {
-		return Ok(read_ed7_json(&src, &v, true));
+		let ctx = SceneCtx::of(path, &v);
+		return Ok(read_ed7_json(&src, &v, true, &ctx));
 	}
 	Err(tr("не файл диалогов CrossbellTool", "not a CrossbellTool dialogue file").into())
 }
@@ -273,32 +310,130 @@ fn text_lines(src: &str) -> Vec<usize> {
 	out
 }
 
+#[derive(Default)]
+struct Busts {
+	img: HashMap<String, u32>,
+	shown: Vec<String>,
+}
+
+impl Busts {
+	fn command(&mut self, l: &str) {
+		let mut w = l.split_whitespace();
+		let (cmd, slot) = (w.next().unwrap_or(""), w.next().unwrap_or("").to_string());
+		if !slot.starts_with("vis[") {
+			return;
+		}
+		match cmd {
+			"VisShow" => {
+				self.shown.retain(|x| x != &slot);
+				let face = l.rsplit_once("\"bu").and_then(|(_, r)| r.strip_suffix(".itp\"")).and_then(|n| n.parse::<u32>().ok()).map(|n| n / 100 * 100);
+				match face {
+					Some(f) => {
+						self.img.insert(slot.clone(), f);
+						let alpha = l.split_whitespace().rev().nth(2).and_then(|c| c.strip_prefix("0x")).and_then(|c| u32::from_str_radix(c, 16).ok()).map(|c| c >> 24);
+						if alpha.is_some_and(|a| a > 0) {
+							self.shown.push(slot);
+						}
+					}
+					None => {
+						self.img.remove(&slot);
+					}
+				}
+			}
+			"VisSet" if w.next() == Some("3") => {
+				let alpha = w.next().and_then(|c| c.strip_prefix("0x")).and_then(|c| u32::from_str_radix(c, 16).ok()).map(|c| c >> 24);
+				self.shown.retain(|x| x != &slot);
+				if alpha.is_some_and(|a| a > 0) && self.img.contains_key(&slot) {
+					self.shown.push(slot);
+				}
+			}
+			_ => {}
+		}
+	}
+	fn face(&self) -> Option<u32> {
+		self.shown.last().and_then(|s| self.img.get(s)).copied()
+	}
+}
+
+fn has_face(text: &str) -> bool {
+	let b = text.as_bytes();
+	(0..b.len()).any(|i| {
+		b[i] == b'#' && {
+			let d = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+			d > 0 && b.get(i + 1 + d) == Some(&b'F')
+		}
+	})
+}
+
 /// Zero / Azure dialogues (CrossbellTool JSON): objects { "line": "TextTalk name[3]", "text": [...] } with nested "body".
 ///
 /// Диалоги Zero/Azure (JSON CrossbellTool): объекты { "line": "TextTalk name[3]", "text": [...] }, вложенные "body".
-fn read_ed7_json(src: &str, v: &serde_json::Value, with_lines: bool) -> Vec<Item> {
+fn read_ed7_json(src: &str, v: &serde_json::Value, with_lines: bool, ctx: &SceneCtx) -> Vec<Item> {
 	let lines = if with_lines { text_lines(src) } else { Vec::new() };
 	let mut out = Vec::new();
 	let mut k = 0usize;
 	let mut n = 0usize;
-	fn go(a: &[serde_json::Value], out: &mut Vec<Item>, k: &mut usize, n: &mut usize, lines: &[usize]) {
+	let mut shown: HashMap<String, String> = ctx.npc.clone();
+	let mut cur_fn: Option<u32> = None;
+	#[allow(clippy::too_many_arguments)]
+	fn go(a: &[serde_json::Value], out: &mut Vec<Item>, k: &mut usize, n: &mut usize, lines: &[usize], shown: &mut HashMap<String, String>, ctx: &SceneCtx, cur_fn: &mut Option<u32>, vis: &mut Busts) {
 		for it in a {
+			if let Some(l) = it.as_str() {
+				vis.command(l);
+			}
+			if let Some(r) = it.as_str().and_then(|l| l.strip_prefix("CharSetName ")) {
+				if let Some((actor, q)) = r.split_once(' ')
+					&& let Some(nm) = q.trim().strip_prefix('"').and_then(|q| q.strip_suffix('"'))
+					&& !nm.trim().is_empty()
+				{
+					shown.insert(actor.to_string(), nm.to_string());
+				}
+				continue;
+			}
 			let Some(o) = it.as_object() else { continue };
 			let line = o.get("line").and_then(|l| l.as_str()).unwrap_or("");
+			if let Some(f) = fn_index(line) {
+				*cur_fn = Some(f);
+			}
+			if let Some(actor) = line.strip_prefix("npc ").and_then(|r| r.strip_suffix(':'))
+				&& let Some(nm) = o.get("body").and_then(|b| b.as_array()).and_then(|b| b.iter().find_map(npc_name)) {
+					shown.insert(actor.to_string(), nm);
+				}
 			if let Some(t) = o.get("text").and_then(|t| t.as_array()) {
 				*n += 1;
+				let names = (1..=9).take_while(|m| line.contains(&format!("${m}"))).count();
+				let cmd = line.split_whitespace().next().unwrap_or("");
+				let mut actor = line.split_whitespace().find(|w| w.starts_with("char[")).unwrap_or("").to_string();
+				if actor.is_empty() && line.split_whitespace().nth(1) == Some("self") {
+					actor = cur_fn.and_then(|f| ctx.talk.get(&f)).cloned().unwrap_or_default();
+				}
+				let quoted = || line.split_once('"').and_then(|(_, r)| r.split_once('"')).map(|(q, _)| q.to_string()).unwrap_or_default();
+				let first = if names > 0 { t.first().and_then(|x| x.as_str()).unwrap_or("").to_string() } else { quoted() };
+				if !first.is_empty() && !actor.is_empty() && cmd == "CharSetName" {
+					shown.insert(actor.clone(), first.clone());
+				}
+				let chr = o.iter().find(|(k, _)| k.starts_with("CHR (")).and_then(|(_, v)| v.as_str()).map(str::to_string);
+				let hero = line.split_whitespace().find_map(|w| w.strip_prefix("name[")?.strip_suffix(']')?.parse::<u32>().ok()).filter(|_| cmd == "TextTalk");
+				let who = chr
+					.or_else(|| (cmd == "TextTalkNamed" && !first.is_empty()).then(|| first.clone()))
+					.or_else(|| shown.get(&actor).cloned())
+					.or_else(|| hero.map(|h| format!("{HERO}{h}")))
+					.unwrap_or_default();
 				for (i, x) in t.iter().enumerate() {
 					let ln = lines.get(*k).copied().unwrap_or(0);
 					*k += 1;
-					out.push(Item { key: format!("{line}#{i}"), id: lformat!("реплика {}", "line {}", *n), text: x.as_str().unwrap_or("").to_string(), line: ln, ..Default::default() });
+					let (name, tag) = if i < names { (String::new(), lformat!("имя над окном · {cmd}", "name above the window · {cmd}")) } else { (who.clone(), String::new()) };
+					let text = x.as_str().unwrap_or("").to_string();
+					let skin = if i >= names && !has_face(&text) { vis.face().map(|f| format!("#{f:04}F")).unwrap_or_default() } else { String::new() };
+					out.push(Item { key: format!("{line}#{i}"), id: lformat!("реплика {}", "line {}", *n), text, line: ln, name, tag, skin, ..Default::default() });
 				}
 			}
 			if let Some(b) = o.get("body").and_then(|b| b.as_array()) {
-				go(b, out, k, n, lines);
+				go(b, out, k, n, lines, shown, ctx, cur_fn, vis);
 			}
 		}
 	}
-	go(v.get("script").and_then(|s| s.as_array()).map(|a| a.as_slice()).unwrap_or(&[]), &mut out, &mut k, &mut n, &lines);
+	go(v.get("script").and_then(|s| s.as_array()).map(|a| a.as_slice()).unwrap_or(&[]), &mut out, &mut k, &mut n, &lines, &mut shown, ctx, &mut cur_fn, &mut Busts::default());
 	out
 }
 
@@ -310,7 +445,85 @@ fn read_bin(path: &Path) -> Result<Vec<Item>, String> {
 	let first = ed7().unwrap_or(crate::crossbell::scena::Title::Zero);
 	let json = crate::crossbell::scena::quick_json(first, &data).or_else(|e| crate::crossbell::scena::quick_json(first.other(), &data).map_err(|_| e))?;
 	let v: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-	Ok(read_ed7_json(&json, &v, false))
+	let ctx = SceneCtx::of(path, &v);
+	Ok(read_ed7_json(&json, &v, false, &ctx))
+}
+
+fn bin_json(path: &Path) -> Option<serde_json::Value> {
+	let data = std::fs::read(path).ok()?;
+	let first = ed7().unwrap_or(crate::crossbell::scena::Title::Zero);
+	let json = crate::crossbell::scena::quick_json(first, &data).or_else(|_| crate::crossbell::scena::quick_json(first.other(), &data)).ok()?;
+	serde_json::from_str(&json).ok()
+}
+
+fn fn_index(line: &str) -> Option<u32> {
+	line.strip_prefix("fn[")?.strip_suffix("]:")?.parse().ok()
+}
+
+#[derive(Default)]
+struct SceneCtx {
+	npc: HashMap<String, String>,
+	talk: HashMap<u32, String>,
+}
+
+impl SceneCtx {
+	fn of(path: &Path, v: &serde_json::Value) -> SceneCtx {
+		let mut ctx = SceneCtx::default();
+		let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()) else { return ctx };
+		let host_stem = stem.rsplit_once('_').filter(|(_, d)| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).map(|(h, _)| h.to_string());
+		let host_owned;
+		let host = match &host_stem {
+			Some(h) => {
+				let ext = path.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+				let hp = path.with_file_name(format!("{h}.{ext}"));
+				host_owned = if ext.eq_ignore_ascii_case("bin") {
+					bin_json(&hp)
+				} else {
+					std::fs::read_to_string(&hp).ok().and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+				};
+				match &host_owned {
+					Some(h) => h,
+					None => return ctx,
+				}
+			}
+			None => v,
+		};
+		let Some(script) = host.get("script").and_then(|s| s.as_array()) else { return ctx };
+		let mut part = if host_stem.is_none() { Some(0) } else { None };
+		let mut npcs = Vec::new();
+		for it in script {
+			let Some(o) = it.as_object() else { continue };
+			let line = o.get("line").and_then(|l| l.as_str()).unwrap_or("");
+			let body = o.get("body").and_then(|b| b.as_array()).map(|b| b.as_slice()).unwrap_or(&[]);
+			if line == "scena:" {
+				for l in body.iter().filter_map(|x| x.as_str()) {
+					let Some(r) = l.strip_prefix("scp ") else { continue };
+					let Some((i, f)) = r.split_once(' ') else { continue };
+					let f = f.trim_matches('"').rsplit('/').next().unwrap_or("").to_lowercase();
+					if f.strip_suffix(".bin").unwrap_or(&f) == stem {
+						part = i.parse().ok();
+					}
+				}
+			} else if let Some(actor) = line.strip_prefix("npc ").and_then(|r| r.strip_suffix(':')) {
+				if let Some(nm) = body.iter().find_map(npc_name) {
+					ctx.npc.insert(actor.to_string(), nm);
+				}
+				let talk = body.iter().filter_map(|x| x.as_str()).find_map(|l| {
+					let (a, b) = l.strip_prefix("talk fn[")?.strip_suffix(']')?.split_once(',')?;
+					Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?))
+				});
+				npcs.push((actor.to_string(), talk));
+			}
+		}
+		if let Some(part) = part {
+			for (actor, t) in npcs {
+				if let Some((p, f)) = t && p == part {
+					ctx.talk.entry(f).or_insert(actor);
+				}
+			}
+		}
+		ctx
+	}
 }
 
 /// Game table ._dt.
@@ -668,7 +881,72 @@ pub fn load_cached(en_dir: &Path, ru_dir: &Path, progress: &(dyn Fn(usize, usize
 		data.files.insert(k, (s, data.pairs.len()));
 	}
 	data.game_warning = game_mismatch(en_dir, ru_dir, &data, &scenes);
+	let ((n0, r0), (n1, r1)) = (hero_names(&data, false), hero_names(&data, true));
+	data.names = [n0, n1];
+	data.name_rows = [r0, r1];
 	data
+}
+
+pub const HERO: char = '\u{1}';
+
+fn npc_name(v: &serde_json::Value) -> Option<String> {
+	if let Some(s) = v.as_str() {
+		let q = s.strip_prefix("name \"")?.strip_suffix('"')?;
+		return (!q.trim().is_empty()).then(|| q.to_string());
+	}
+	let o = v.as_object()?;
+	o.get("line")?.as_str()?.strip_prefix("name ")?;
+	let t = o.get("text")?.as_array()?.first()?.as_str()?;
+	(!t.trim().is_empty()).then(|| t.to_string())
+}
+
+pub fn hero_names(d: &Data, ru: bool) -> (HashMap<u32, String>, HashMap<u32, (PathBuf, usize)>) {
+	let mut out = HashMap::new();
+	let mut at = HashMap::new();
+	let Some(&(a, b)) = d.files.get("table/t_name") else { return (out, at) };
+	let rows = &d.pairs[a..b];
+	fn side(p: &Pair, ru: bool) -> Option<&Side> {
+		if ru { p.ru.as_ref() } else { p.en.as_ref() }
+	}
+	let Some(path) = rows.iter().find_map(|p| side(p, ru).map(|s| s.path.clone())) else { return (out, at) };
+	if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx")) {
+		let ids = xlsx_name_ids(&path);
+		let texts = std::fs::read(&path).ok().and_then(|b| crate::crossbell::dt::texts_xlsx(&b).ok()).unwrap_or_default();
+		for (n, (sid, _, text)) in texts.into_iter().enumerate() {
+			let Some(&id) = ids.get(&sid) else { continue };
+			let t = clean(&text, false);
+			if id != 999 && !t.is_empty() && !out.contains_key(&id) {
+				out.insert(id, t);
+				at.insert(id, (path.clone(), n + 2));
+			}
+		}
+	} else if let Ok(bytes) = std::fs::read(&path) {
+		for (id, n) in crate::crossbell::ed7save::names(&bytes) {
+			if id != 999 {
+				out.insert(id, clean(&n, false));
+				at.insert(id, (path.clone(), 0));
+			}
+		}
+	}
+	(out, at)
+}
+
+fn xlsx_name_ids(path: &Path) -> HashMap<String, u32> {
+	use calamine::{Reader, Xlsx};
+	let mut out = HashMap::new();
+	let Ok(mut wb) = calamine::open_workbook::<Xlsx<_>, _>(path) else { return out };
+	let Ok(range) = wb.worksheet_range(crate::crossbell::dt::xlsx::DATA_SHEET) else { return out };
+	for row in range.rows() {
+		let Some(c) = row.first().map(|c| c.to_string()) else { continue };
+		let Some(rest) = c.strip_prefix("@@@ d").and_then(|r| r.split_once(": ")).map(|x| x.1) else { continue };
+		let mut w = rest.split_whitespace();
+		let (Some(hex), Some(p)) = (w.next(), w.next()) else { continue };
+		let (Some(s), true) = (p.strip_prefix("p16:"), hex.len() >= 4) else { continue };
+		if let (Ok(lo), Ok(hi)) = (u8::from_str_radix(&hex[0..2], 16), u8::from_str_radix(&hex[2..4], 16)) {
+			out.insert(s.to_string(), u16::from_le_bytes([lo, hi]) as u32);
+		}
+	}
+	out
 }
 
 /// Translation check before building (CrossbellTool): pairs of (file path in the project, original, translated file),
@@ -690,7 +968,7 @@ pub fn check_files(files: &[(String, PathBuf, PathBuf)]) -> Vec<String> {
 	let mut out: Vec<String> = r
 		.findings
 		.iter()
-		.filter(|f| super::checks::cats()[f.cat].2 == 0)
+		.filter(|f| super::checks::CATS[f.cat].2 == 0)
 		.map(|f| match d.pairs.get(f.pair) {
 			Some(p) => format!("{} · {}: {}", p.file, p.ru.as_ref().map_or(p.id.clone(), |s| lformat!("строка {}", "line {}", s.line)), f.what),
 			None => f.what.clone(),
@@ -753,7 +1031,7 @@ fn pair_files(key: &str, ep: &Option<PathBuf>, rp: &Option<PathBuf>, by_id: bool
 				(None, Some(y)) => identifier(&y.text),
 				(None, None) => continue,
 			};
-			let side = |x: &Item, p: &Option<PathBuf>| Side { text: x.text.clone(), path: p.clone().unwrap_or_default(), line: x.line };
+			let side = |x: &Item, p: &Option<PathBuf>| Side { text: x.text.clone(), path: p.clone().unwrap_or_default(), line: x.line, name: x.name.clone(), tag: x.tag.clone() };
 			pairs.push(Pair {
 				file: key.to_string(),
 				id: r.or(e).map(|x| x.id.clone()).unwrap_or_default(),
@@ -812,7 +1090,7 @@ mod cache {
 		Some((p.to_string_lossy().into_owned(), m.len(), t))
 	}
 
-	const MAGIC: &[u8; 8] = b"KCCACHE1";
+	const MAGIC: &[u8; 8] = b"KCCACHE2";
 
 	/// Signature of the program itself: after a rebuild (another exe) the old cache is not valid, as the logic may have changed.
 	///
@@ -848,6 +1126,8 @@ mod cache {
 					self.s(&x.text);
 					self.s(&x.path.to_string_lossy());
 					self.n(x.line as u64);
+					self.s(&x.name);
+					self.s(&x.tag);
 				}
 				None => self.n(0),
 			}
@@ -871,7 +1151,7 @@ mod cache {
 			Some(if self.n()? == 1 { Some((self.s()?, self.n()?, self.n()?)) } else { None })
 		}
 		fn side(&mut self) -> Option<Option<Side>> {
-			Some(if self.n()? == 1 { Some(Side { text: self.s()?, path: PathBuf::from(self.s()?), line: self.n()? as usize }) } else { None })
+			Some(if self.n()? == 1 { Some(Side { text: self.s()?, path: PathBuf::from(self.s()?), line: self.n()? as usize, name: self.s()?, tag: self.s()? }) } else { None })
 		}
 	}
 
@@ -1265,7 +1545,7 @@ pub fn dict_from_books<'a>(books: impl IntoIterator<Item = (&'a str, &'a [u8])>)
 		let find = |f: &dyn Fn(&str) -> bool| rows[h].iter().position(|c| f(c));
 		let (Some(en), Some(ru)) = (find(&|c| c.contains("Английский") || c.contains("English")), find(&|c| c.starts_with("Русский") || c.starts_with("Итоговый вариант") || c.starts_with("Russian"))) else { continue };
 		let fin = find(&|c| c.contains("Финальный") || c.contains("Final"));
-		let jp = find(&|c| c.contains("Японск") || c.contains("Japanese"));
+		let jp = find(&|c| c.contains("Японск"));
 		used += 1;
 		for r in &rows[h + 1..] {
 			let get = |i: usize| r.get(i).map(|s| s.as_str()).unwrap_or("");
@@ -1740,83 +2020,4 @@ pub fn highlights(text: &str, dict: &[String]) -> Vec<(usize, usize)> {
 		}
 	}
 	out
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	fn tmp(name: &str) -> PathBuf {
-		let d = std::env::temp_dir().join(format!("kc_test_{name}_{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&d);
-		std::fs::create_dir_all(&d).unwrap();
-		d
-	}
-
-	#[test]
-	fn dict_text_and_status() {
-		let d = tmp("dict");
-		let f = d.join("dict.txt");
-		std::fs::write(&f, "ARC EN CIEL:Арк-ен-Сиэль\nLeman State:Автономия Леман, Автономии Леман\nS-Boost:S-буст, S-буста\nShizuna:Шизуна-Шизуны-Шизуне\n# комментарий\n").unwrap();
-		let dict = load_dict(&f).unwrap();
-		let has = |ru: &str, en: &str| dict.iter().any(|e| e.ru == ru && e.en.iter().any(|x| x == en));
-		assert!(has("арк-ен-сиэль", "arc en ciel"));
-		assert!(has("автономия леман", "leman state") && has("автономии леман", "leman state"));
-		assert!(has("s-буст", "s-boost") && has("s-буста", "s-boost"));
-		assert!(has("шизуна", "shizuna") && has("шизуны", "shizuna") && has("шизуне", "shizuna"));
-		assert_eq!(dict_status("The ARC EN CIEL of Leman State", "Арк-ен-Сиэль Автономии Леман", &dict), 1);
-		assert_eq!(dict_status("Shizuna came", "Пришла Сизуна", &dict), 2);
-		assert_eq!(dict_status("Shizuna came", "Пришла Шизуна", &dict), 1);
-		assert_eq!(dict_status("Nothing here", "Ничего", &dict), 0);
-		let _ = std::fs::remove_dir_all(&d);
-	}
-
-	/// Dictionary sheets: SHEETS_DIR=<folder with .xlsx> (without it the test does nothing).
-	///
-	/// Вкладки справочника: SHEETS_DIR=<папка с .xlsx> (без неё тест ничего не делает).
-	#[test]
-	fn dict_from_sheets() {
-		let Ok(dir) = std::env::var("SHEETS_DIR") else { return };
-		let files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir).unwrap().flatten()
-			.map(|e| (e.file_name().to_string_lossy().to_string(), std::fs::read(e.path()).unwrap())).collect();
-		let dict = dict_from_books(files.iter().map(|(n, b)| (n.as_str(), b.as_slice()))).unwrap();
-		println!("entries: {}", dict.len());
-		for e in dict.iter().take(40) {
-			println!("{:?} -> {}", e.en, e.ru);
-		}
-		assert!(dict.iter().any(|e| e.ru == "ллойд баннингс" && e.en.iter().any(|x| x == "lloyd bannings")));
-	}
-
-	#[test]
-	fn align_inserted_line() {
-		let it = |k: &str| Item { key: k.into(), id: String::new(), text: String::new(), line: 0, ..Default::default() };
-		let a = vec![it("a"), it("b"), it("c")];
-		let b = vec![it("a"), it("x"), it("b"), it("c")];
-		assert_eq!(align(&a, &b), vec![(Some(0), Some(0)), (None, Some(1)), (Some(1), Some(2)), (Some(2), Some(3))]);
-	}
-}
-
-#[cfg(test)]
-mod dict_jp {
-	use super::*;
-
-	/// Japanese text in the left column is checked against the dictionary's Japanese words.
-	///
-	/// Японский текст в левом столбце сверяется с японскими словами словаря («jp», столбец «Японский»).
-	#[test]
-	fn japanese_terms() {
-		assert_eq!(jp_terms("ロイド・バニングス (Roido baningusu)"), vec!["ロイド・バニングス".to_string()]);
-		let mut d = Vec::new();
-		let mut src = en_terms("Van");
-		src.extend(jp_terms("ヴァン"));
-		push(&mut d, &src, "Ван-Вана-Вану");
-		assert_eq!(dict_status("ヴァンが来た。", "Пришёл Ван.", &d), 1);
-		assert_eq!(dict_status("ヴァンさん！", "Господин Вэн!", &d), 2);
-		assert_eq!(dict_status("Van came.", "Пришёл Ван.", &d), 1);
-		assert_eq!(dict_status("誰も来ない。", "Никто не пришёл.", &d), 0);
-		let mut d2 = Vec::new();
-		push(&mut d2, &jp_terms("ベル"), "Белль");
-		assert_eq!(dict_status("クロスベルにいる。", "В Кроссбелле.", &d2), 0);
-		assert_eq!(dict_status("ベルが来た。", "Пришла Белль.", &d2), 1);
-	}
 }

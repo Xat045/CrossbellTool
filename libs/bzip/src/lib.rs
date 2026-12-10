@@ -1,19 +1,19 @@
-/// An implementation of Falcom's BZip compression algorithm,
-/// used in *Trails in the Sky* as well as in their `itp` and `it3` file formats.
-///
-/// Note that this algorithm has no relation whatsoever to the bzip2 algorithm in common use.
-///
-/// BZip has two modes:
-/// - Mode 1 appears to suffer less from barely-compressible data, but is only known to be supported by *Trails in the Sky*, which uses it in its 3d model files.
-/// - Mode 2 is supported by all known games that use this algorithm, including *Trails in the Sky*.
-///
-/// There are also two framing modes. They have no known names, so I call them ed6 and ed7 from which game I first encountered them:
-/// There is no known benefit for either of them, other than being in different contexts:
-/// - *Trails in the Sky* uses `ed6` framing in its archive files.
-/// - Certain forms of `itp` files also use ed6 framing. (Others use C77 compression, another proprietary Falcom algorithm.)
-/// - `it3` files use ed7 framing.
-///
-/// Mode 2 is sometimes inofficially known as FALCOM2, and ed7 framing as FALCOM3.
+//! An implementation of Falcom's BZip compression algorithm,
+//! used in *Trails in the Sky* as well as in their `itp` and `it3` file formats.
+//!
+//! Note that this algorithm has no relation whatsoever to the bzip2 algorithm in common use.
+//!
+//! BZip has two modes:
+//! - Mode 1 appears to suffer less from barely-compressible data, but is only known to be supported by *Trails in the Sky*, which uses it in its 3d model files.
+//! - Mode 2 is supported by all known games that use this algorithm, including *Trails in the Sky*.
+//!
+//! There are also two framing modes. They have no known names, so I call them ed6 and ed7 from which game I first encountered them:
+//! There is no known benefit for either of them, other than being in different contexts:
+//! - *Trails in the Sky* uses `ed6` framing in its archive files.
+//! - Certain forms of `itp` files also use ed6 framing. (Others use C77 compression, another proprietary Falcom algorithm.)
+//! - `it3` files use ed7 framing.
+//!
+//! Mode 2 is sometimes inofficially known as FALCOM2, and ed7 framing as FALCOM3.
 
 use gospel::read::{Reader, Le as _};
 use gospel::write::{Writer, Le as _, Label};

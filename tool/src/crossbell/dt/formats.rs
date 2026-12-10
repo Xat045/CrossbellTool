@@ -39,7 +39,6 @@ pub fn find(stem: &str) -> Option<Format> {
 		"t_mgame" => ("mgame", mgame),
 		"t_mstqrt" => ("mstqrt", mstqrt),
 		"monsnote" | "monsnote_us" => ("monsnote", monsnote),
-		// battle/dat/msNNNNN.dat — monster data: crafts, name and description
 		_ if s.len() == 7 && s.starts_with("ms") && s[2..].bytes().all(|c| c.is_ascii_digit()) => ("monster", monster),
 		_ if s.len() == 8 && s.starts_with("t_book") && s[6..].bytes().all(|c| c.is_ascii_digit()) => ("book", str_table),
 		_ if s.len() > 7 && s.starts_with("b_story") && s[7..].bytes().all(|c| c.is_ascii_digit()) => ("story", story),
@@ -119,10 +118,16 @@ fn monsnote(d: &mut Disc) -> Res<()> {
 	}
 }
 
-/// String offsets of a monster file msNNNNN.dat for a craft record of `ci` bytes; `strict` — parsing must end exactly at EOF.
-/// Layout: 139-byte header, normal attack 24, four AI lists (u8 count, 24-byte entries), u8 craft count,
-/// craft = `ci`-byte record + name\0 + description\0; then runaway (3 bytes) and reserve (1), monster name\0 and description\0.
-/// A couple of test monsters have extra bytes after the description — without `strict` they stay data.
+/// Strings of a monster file msNNNNN.dat with craft records of `ci` bytes; `strict` means parsing must end exactly at
+/// the end of the file. Layout: a 139-byte header, a normal attack of 24, four AI lists (u8 count, 24-byte records), u8
+/// number of crafts, craft = a `ci`-byte record + name\0 + description\0; then escape (3 bytes) and reserve (1), and the
+/// monster's name\0 and description\0. A couple of test monsters have extra bytes after the description; without
+/// `strict` they stay data.
+///
+/// Строки файла монстра msNNNNN.dat при записи приёма длиной `ci` байт; `strict` — разбор должен дойти ровно до конца файла.
+/// Устройство: заголовок 139 байт, обычная атака 24, четыре списка ИИ (u8 число, записи по 24), u8 число приёмов,
+/// приём = запись `ci` байт + имя\0 + описание\0; затем бегство (3 байта) и резерв (1), имя\0 и описание\0 монстра.
+/// У пары тестовых монстров после описания лежат лишние байты — без `strict` они остаются данными.
 fn monster_strings(d: &Disc, ci: usize, strict: bool) -> Option<Vec<usize>> {
 	let texty = |a: usize, b: usize| d.bytes(a, b).is_ok_and(|s| s.iter().all(|&c| c >= 0x20 || matches!(c, b'\t' | b'\n' | b'\r')));
 	let cstr = |o: usize| -> Option<usize> {
@@ -153,14 +158,18 @@ fn monster_strings(d: &Disc, ci: usize, strict: bool) -> Option<Vec<usize>> {
 }
 
 /// msNNNNN.dat (battle/dat): monster data. A craft record is 28 bytes in Zero and 24 in Azure: the one that parses
-/// exactly to EOF is used. If both fit, 24 wins: with empty craft names a 28-byte record also "fits" an Azure file
-/// by cutting the first 4 bytes of the next string (Zero files never fit both).
+/// the file exactly to the end is used. If both fit, 24 is used: with empty craft names the 28-byte record also "fits"
+/// an Azure file, cutting off the first 4 bytes of the next string (Zero has no such coincidences).
+///
+/// msNNNNN.dat (battle/dat): данные монстра. Запись приёма у Zero — 28 байт, у Azure — 24: берётся та,
+/// при которой файл разбирается ровно до конца. Если подходят обе — берётся 24: при пустых именах приёмов
+/// запись 28 байт «проходит» и на файле Azure, отрезая 4 первых байта следующей строки (в Zero таких совпадений нет).
 fn monster(d: &mut Disc) -> Res<()> {
 	let strict: Vec<Vec<usize>> = [28, 24].iter().filter_map(|&ci| monster_strings(d, ci, true)).collect();
 	let strs = match &strict[..] {
 		[one] => one.clone(),
 		[_, b] => b.clone(),
-		_ => [28, 24].iter().find_map(|&ci| monster_strings(d, ci, false)).ok_or_else(|| tr("файл монстра устроен иначе", "monster file has an unknown layout"))?,
+		_ => [28, 24].iter().find_map(|&ci| monster_strings(d, ci, false)).ok_or(tr("файл монстра устроен иначе", "the monster file is laid out differently"))?,
 	};
 	d.data(0, strs[0])?;
 	for o in strs {

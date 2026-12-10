@@ -138,7 +138,7 @@ impl<'a> Parse<'a> {
 	}
 
 	fn head_span(&self) -> Span {
-		self.tokens.get(0).map_or(self.eol, |a| a.0 | self.eol)
+		self.tokens.first().map_or(self.eol, |a| a.0 | self.eol)
 	}
 
 	fn prev_span(&self) -> Span {

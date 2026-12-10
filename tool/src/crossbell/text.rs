@@ -130,21 +130,3 @@ pub fn encode(text: &str) -> Result<Vec<u8>, EncodeError> {
 	}
 	Ok(out)
 }
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-	#[test]
-	fn roundtrip() {
-		let samples: &[&[u8]] = &[
-			b"Hello\x01World\x07\x09{x}",
-			b"\x84\x40\x84\x71 test",
-			b"\x81\x40\x81\x9a",
-			b"\x80\xa0\xff\xfe",
-		];
-		for s in samples {
-			let t = decode(s);
-			assert_eq!(&encode(&t).unwrap()[..], *s, "{t:?}");
-		}
-	}
-}

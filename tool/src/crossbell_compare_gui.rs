@@ -52,7 +52,7 @@ pub fn read_dict(path: &std::path::Path) -> Result<Vec<compare::DictEntry>, Stri
 		return compare::load_dict(path);
 	}
 	let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-	let books = crate::crossbell_buttons::pack::parse(&raw).ok_or_else(|| lformat!("{}: файл повреждён или это не словарь", "{}: the file is damaged or is not a dictionary", path.display()))?;
+	let books = crate::crossbell_buttons::pack::parse(&raw).ok_or_else(|| trf!("{}: файл повреждён или это не словарь", "{}: the file is damaged or is not a dictionary", path.display()))?;
 	let mut names: Vec<&String> = books.keys().collect();
 	names.sort();
 	compare::dict_from_books(names.into_iter().map(|n| (n.as_str(), books[n].as_slice())))
@@ -199,11 +199,13 @@ pub struct App {
 	data: Option<Data>,
 	loading: Option<Arc<Loading>>,
 	load_status: String,
+	load_live: Option<(String, LangText)>,
 	load_warn: usize,
 
 	search: String,
 	query: String,
 	whole: bool,
+	show_codes: bool,
 	/// match case in the search
 	///
 	/// учитывать регистр букв в поиске
@@ -214,8 +216,8 @@ pub struct App {
 
 	rows: Vec<usize>,
 	total: usize,
-	found: String,
-	chip: Option<String>,
+	found: Option<LangText>,
+	chip: Option<LangText>,
 	searched: bool,
 
 	layouts: Vec<Option<RowLayout>>,
@@ -241,6 +243,7 @@ pub struct App {
 	/// Zero / Azure: загруженные атласы лиц (игра, номер атласа)
 	ed7_atlas: HashMap<(&'static str, u32), Option<image::RgbaImage>>,
 	face_tex: HashMap<(&'static str, u32), Option<egui::TextureHandle>>,
+	name_pairs: std::cell::RefCell<(usize, HashMap<u32, Vec<(String, String, usize)>>)>,
 
 	/// the Characters window
 	///
@@ -318,6 +321,7 @@ pub struct App {
 	///
 	/// когда нажали колёсико (чтобы «зажал — повёл — отпустил» тоже останавливало)
 	auto_since: Option<Instant>,
+	opt_btn_w: f32,
 	/// scroll thumbs: the new position after dragging
 	///
 	/// ползунки: новое положение после перетаскивания
@@ -332,6 +336,7 @@ pub struct App {
 	///
 	/// все строки «Проверок» вместе со скрытыми — для окна «Скрытые»
 	rows_all_cache: Option<std::rc::Rc<Vec<Row>>>,
+	rows_en: bool,
 	/// files from different games: show anyway ("Show anyway" was clicked; reset on a new load)
 	///
 	/// файлы из разных игр — показать всё равно (нажато «Всё равно показать»; сбрасывается при новой загрузке)
@@ -367,7 +372,7 @@ impl App {
 			let _ = std::fs::copy(&old, &new);
 		}
 		let st = Settings::load("CrossbellCompare.ini", "CrossbellCompare");
-		UI_EN.store(st.get("lang") != Some("ru"), std::sync::atomic::Ordering::Relaxed);
+		load_ui_lang(st.get("lang"));
 		let pal = Pal::get(st.get("dark") == Some("1"));
 		apply_visuals(&cc.egui_ctx, &pal);
 
@@ -382,17 +387,19 @@ impl App {
 			data: None,
 			loading: None,
 			load_status: String::new(),
+			load_live: None,
 			load_warn: 0,
 			search: String::new(),
 			query: String::new(),
 			whole: st.get("whole") == Some("1"),
+			show_codes: st.get("codes") == Some("1"),
 			case: st.get("case") == Some("1"),
 			mark_ok: st.get("dictok") == Some("1"),
 			file_sel: 0,
-			file_items: vec![tr("(все найденные — через поиск)", "(all found, use search)").into()],
+			file_items: vec![tr("(все найденные — через поиск)", "(all found — via search)").into()],
 			rows: Vec::new(),
 			total: 0,
-			found: String::new(),
+			found: None,
 			chip: None,
 			searched: false,
 			layouts: Vec::new(),
@@ -408,6 +415,7 @@ impl App {
 			face_idx: HashMap::new(),
 			ed7_atlas: HashMap::new(),
 			face_tex: HashMap::new(),
+			name_pairs: Default::default(),
 			chars: Chars::default(),
 			show_faces: st.get("faces") != Some("0"),
 			open_group: None,
@@ -434,11 +442,13 @@ impl App {
 			hidden_open: false,
 			auto_anchor: None,
 			auto_since: None,
+			opt_btn_w: 0.0,
 			bar_set: Default::default(),
 			ignored: read_set(&ign_file(), false),
 			scroll_to: None,
 			rows_cache: None,
 			rows_all_cache: None,
+			rows_en: ui_en(),
 			game_ok: false,
 			drop_split: f32::MAX,
 			record: Default::default(),
@@ -457,7 +467,7 @@ impl App {
 		app.zoom = app.settings.get("zoom").and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).clamp(0.7, 2.0);
 		cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
 		app.page = app.settings.get("last_page").and_then(|v| v.parse().ok()).unwrap_or(0).min(1);
-		app.cat = app.settings.get("last_cat").and_then(|v| v.parse().ok()).unwrap_or(0).min(checks::cats().len() - 1);
+		app.cat = app.settings.get("last_cat").and_then(|v| v.parse().ok()).unwrap_or(0).min(checks::CATS.len() - 1);
 		app.open_group = app.settings.get("last_group").filter(|g| !g.is_empty()).map(|g| (app.cat, g.to_string()));
 		if let Some(o) = app.settings.get("last_checks_scroll").and_then(|v| v.parse::<f32>().ok()) {
 			app.bar_set.insert("items", o);
@@ -490,7 +500,7 @@ impl App {
 	/// Можно загружать: обе папки есть, или есть одна, а поле второй пустое (второй столбец будет пустым).
 	fn can_load(&self) -> bool {
 		let (en, ru) = (self.en_dir().is_dir(), self.ru_dir().is_dir());
-		(en && ru) || (en && self.ru.trim().is_empty()) || (ru && self.en.trim().is_empty())
+		(en && (ru || self.ru.trim().is_empty())) || (ru && self.en.trim().is_empty())
 	}
 	pub fn ru_dir(&self) -> PathBuf {
 		PathBuf::from(self.ru.trim())
@@ -501,10 +511,11 @@ impl App {
 		st.set("english", &self.en);
 		st.set("russian", &self.ru);
 		st.set("whole", if self.whole { "1" } else { "0" });
+		st.set("codes", if self.show_codes { "1" } else { "0" });
 		st.set("faces", if self.show_faces { "1" } else { "0" });
 		st.set("dictok", if self.mark_ok { "1" } else { "0" });
 		st.set("dark", if self.pal.dark { "1" } else { "0" });
-		st.set("lang", if ui_en() { "en" } else { "ru" });
+		st.set("lang", ui_lang());
 		st.set("case", if self.case { "1" } else { "0" });
 		st.set("dict", &self.dict_path.to_string_lossy());
 		st.set("btn_on", if self.btn.on { "1" } else { "0" });
@@ -551,13 +562,8 @@ impl App {
 			en_empty |= !en.is_dir();
 			ru_empty |= !ru.is_dir();
 		} else if en.is_dir() != ru.is_dir() && !en_empty && !ru_empty {
-			let (gone, have) = if en.is_dir() { (self.ru.trim(), self.en.trim()) } else { (self.en.trim(), self.ru.trim()) };
-			let msg = if en.is_dir() {
-				lformat!("Папка справа не найдена:\n{gone}\n\nДиск отключён или папки больше нет. Загрузить только левую папку?\n{have}", "The right folder was not found:\n{gone}\n\nThe drive is disconnected or the folder is gone. Load only the left folder?\n{have}")
-			} else {
-				lformat!("Папка слева не найдена:\n{gone}\n\nДиск отключён или папки больше нет. Загрузить только правую папку?\n{have}", "The left folder was not found:\n{gone}\n\nThe drive is disconnected or the folder is gone. Load only the right folder?\n{have}")
-			};
-			self.dialog = Dialog::Ask(msg, ());
+			let (gone, side, have, hs) = if en.is_dir() { (self.ru.trim(), tr("справа", "right"), self.en.trim(), tr("левую", "left")) } else { (self.en.trim(), tr("слева", "left"), self.ru.trim(), tr("правую", "right")) };
+			self.dialog = Dialog::Ask(trf!("Папка {side} не найдена:\n{gone}\n\nДиск отключён или папки больше нет. Загрузить только {hs} папку?\n{have}", "The folder on the {side} was not found:\n{gone}\n\nThe drive is disconnected or the folder no longer exists. Load only the {hs} folder?\n{have}"), ());
 			return;
 		}
 		if (en.is_dir() && ru_empty) || (ru.is_dir() && en_empty) {
@@ -570,7 +576,7 @@ impl App {
 			}
 		}
 		if !en.is_dir() || !ru.is_dir() {
-			self.dialog = Dialog::Info(tr("Укажите папку слева, справа или обе (японские, английские или русские файлы); с одной папкой второй столбец будет пустым.\nПодходят папка игры (data), папка русификатора или проекты CrossbellTool (.json, .xlsx).", "Choose the left folder, the right one or both (Japanese, English or Russian files); with one folder the second column stays empty.\nThe game folder (data), a translation patch folder or CrossbellTool projects (.json, .xlsx) will do.").into());
+			self.dialog = Dialog::Info(tr("Укажите папку слева, справа или обе (японские, английские или русские файлы); с одной папкой второй столбец будет пустым.\nПодходят папка игры (data), папка русификатора или проекты CrossbellTool (.json, .xlsx).", "Set a folder on the left, on the right or both (Japanese, English or Russian files); with one folder the second column will be empty.\nThe game folder (data), a translation patch folder or CrossbellTool projects (.json, .xlsx) will do.").into());
 			return;
 		}
 		for right in [false, true] {
@@ -613,7 +619,7 @@ impl App {
 			}))
 			.unwrap_or_else(|e| {
 				let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-				let d = Data { warnings: vec![lformat!("загрузка прервана внутренней ошибкой: {msg}", "loading was interrupted by an internal error: {msg}")], ..Default::default() };
+				let d = Data { warnings: vec![trf!("загрузка прервана внутренней ошибкой: {msg}", "loading was interrupted by an internal error: {msg}")], ..Default::default() };
 				let r = checks::run(&d);
 				(d, r)
 			});
@@ -632,15 +638,23 @@ impl App {
 		self.search_pending = false;
 		let (d, report) = l.result.lock().unwrap().take().unwrap_or_default();
 		self.col_lang = [side_lang(&d, false), side_lang(&d, true)];
-		self.file_items = vec![tr("(все найденные — через поиск)", "(all found, use search)").to_string()];
+		self.file_items = vec![tr("(все найденные — через поиск)", "(all found — via search)").to_string()];
 		self.file_items.extend(d.files.iter().map(|(k, (a, b))| format!("{k}   ({})", b - a)));
 		self.file_sel = 0;
 		self.load_warn = d.warnings.len();
 		self.load_status = if d.pairs.is_empty() {
-			tr("ничего не найдено — укажите папку игры или проекта CrossbellTool", "nothing found: choose the game folder or a CrossbellTool project").into()
+			tr("ничего не найдено — укажите папку игры или проекта CrossbellTool", "nothing found — set the game folder or a CrossbellTool project").into()
 		} else {
 			format!("{} · {}", plural(d.files.len(), tr("файл", "file"), tr("файла", "files"), tr("файлов", "files")), plural(d.pairs.len(), tr("строка", "line"), tr("строки", "lines"), tr("строк", "lines")))
 		};
+		let (nf, np) = (d.files.len(), d.pairs.len());
+		self.load_live = Some((self.load_status.clone(), lang_text(move || {
+			if np == 0 {
+				tr("ничего не найдено — укажите папку игры или проекта CrossbellTool", "nothing found — set the game folder or a CrossbellTool project").into()
+			} else {
+				format!("{} · {}", plural(nf, tr("файл", "file"), tr("файла", "files"), tr("файлов", "files")), plural(np, tr("строка", "line"), tr("строки", "lines"), tr("строк", "lines")))
+			}
+		})));
 		for w in &d.warnings {
 			eprintln!("{w}");
 		}
@@ -658,9 +672,10 @@ impl App {
 		self.menu = None;
 		self.scroll_to = None;
 		self.searched = false;
-		self.found.clear();
+		self.found = None;
 		self.chip = None;
 		self.chars.list_for = (usize::MAX, "");
+		self.chars_build();
 		self.reset_layouts();
 		if !self.search.trim().is_empty() {
 			self.do_search();
@@ -706,7 +721,7 @@ impl App {
 				self.dict_path = path.to_path_buf();
 				self.dict_err = Some(e.clone());
 				if force {
-					self.dialog = Dialog::Info(lformat!("Не удалось прочитать словарь:\n{e}", "Could not read the dictionary:\n{e}"));
+					self.dialog = Dialog::Info(trf!("Не удалось прочитать словарь:\n{e}", "Could not read the dictionary:\n{e}"));
 				}
 			}
 		}
@@ -735,14 +750,14 @@ impl App {
 			self.search_pending = true;
 			self.rows.clear();
 			self.searched = false;
-			self.found.clear();
+			self.found = None;
 			self.chip = None;
 			self.reset_layouts();
 			return;
 		}
 		if self.data.is_none() {
 			if self.loading.is_none() {
-				self.dialog = Dialog::Info(tr("Сначала нажмите «Загрузить».", "Click 'Load' first.").into());
+				self.dialog = Dialog::Info(tr("Сначала нажмите «Загрузить».", "Click “Load” first.").into());
 			}
 			return;
 		}
@@ -764,42 +779,32 @@ impl App {
 			let ids = self.char_ids(id);
 			all.retain(|&i| Self::row_who(&d.pairs[i]).is_some_and(|w| ids.contains(&w)));
 			total = all.len();
-		} else if compare::ed7().is_some() && q.chars().count() >= 3 {
-			let ql = q.to_lowercase();
-			let ids: Vec<u32> = ed7_names().iter().filter(|x| x.2.to_lowercase().contains(&ql) || x.3.to_lowercase().contains(&ql)).filter_map(|x| ed7_who(x.0)).collect();
-			if !ids.is_empty() {
-				let mut set: std::collections::BTreeSet<usize> = all.iter().copied().collect();
-				set.extend((0..d.pairs.len()).filter(|&i| Self::row_who(&d.pairs[i]).is_some_and(|w| ids.contains(&w))));
-				all = set.into_iter().collect();
-				total = all.len();
-			}
 		}
 		let rows: Vec<usize> = all[..all.len().min(LIMIT)].to_vec();
 		let files: std::collections::BTreeSet<&str> = rows.iter().map(|&i| d.pairs[i].file.as_str()).collect();
-		self.found = who_name.clone() + &if total == 0 {
+		let (nf, shown, who_name) = (files.len(), rows.len(), who_name.clone());
+		self.found = Some(lang_text(move || who_name.clone() + &if total == 0 {
 			tr("Ничего не найдено", "Nothing found").to_string()
-		} else if total > rows.len() {
-			lformat!("Найдено: {} в {} — показаны первые {}", "Found: {} in {}, showing the first {}", plural(total, tr("строка", "line"), tr("строки", "lines"), tr("строк", "lines")), plural(files.len(), tr("файле", "file"), tr("файлах", "files"), tr("файлах", "files")), group(rows.len()))
+		} else if total > shown {
+			trf!("Найдено: {} в {} — показаны первые {}", "Found: {} in {} — the first {} are shown", plural(total, tr("строка", "line"), tr("строки", "lines"), tr("строк", "lines")), plural(nf, tr("файле", "file"), tr("файлах", "files"), tr("файлах", "files")), group(shown))
 		} else {
-			lformat!("Найдено: {} в {}", "Found: {} in {}", plural(total, tr("строка", "line"), tr("строки", "lines"), tr("строк", "lines")), plural(files.len(), tr("файле", "file"), tr("файлах", "files"), tr("файлах", "files")))
-		};
+			trf!("Найдено: {} в {}", "Found: {} in {}", plural(total, tr("строка", "line"), tr("строки", "lines"), tr("строк", "lines")), plural(nf, tr("файле", "file"), tr("файлах", "files"), tr("файлах", "files")))
+		}));
 		self.chip = None;
 		let words = compare::ru_words_for_query(&self.dict, &q);
 		if !words.is_empty() && total > 0 {
-			self.chip = Some(if words.len() <= 2 {
-				words
+			let each: Vec<(String, usize, usize)> = words.iter().map(|w| { let (t, l) = compare::count_ru(d, &all, w); (w.to_string(), t, l) }).collect();
+			let (t_any, l_any) = if words.len() <= 2 { (0, 0) } else { compare::count_ru_any(d, &all, &words) };
+			self.chip = Some(lang_text(move || if each.len() <= 2 {
+				each
 					.iter()
-					.map(|w| {
-						let (t, l) = compare::count_ru(d, &all, w);
-						lformat!("«{w}» в русском: {} (в {})", "'{w}' in Russian: {} (in {})", plural(t, tr("раз", "time"), tr("раза", "times"), tr("раз", "times")), plural(l, tr("строке", "line"), tr("строках", "lines"), tr("строках", "lines")))
-					})
+					.map(|(w, t, l)| trf!("«{w}» в русском: {} (в {})", "“{w}” in Russian: {} (in {})", plural(*t, tr("раз", "time"), tr("раза", "times"), tr("раз", "time")), plural(*l, tr("строке", "line"), tr("строках", "lines"), tr("строках", "lines"))))
 					.collect::<Vec<_>>()
 					.join(" · ")
 			} else {
-				let each: Vec<String> = words.iter().map(|w| format!("{w} {}", compare::count_ru(d, &all, w).0)).collect();
-				let (t, l) = compare::count_ru_any(d, &all, &words);
-				lformat!("в русском: {} (в {}) — {}", "in Russian: {} (in {}), {}", plural(t, tr("раз", "time"), tr("раза", "times"), tr("раз", "times")), plural(l, tr("строке", "line"), tr("строках", "lines"), tr("строках", "lines")), each.join(", "))
-			});
+				let list: Vec<String> = each.iter().map(|(w, t, _)| format!("{w} {t}")).collect();
+				trf!("в русском: {} (в {}) — {}", "in Russian: {} (in {}) — {}", plural(t_any, tr("раз", "time"), tr("раза", "times"), tr("раз", "time")), plural(l_any, tr("строке", "line"), tr("строках", "lines"), tr("строках", "lines")), list.join(", "))
+			}));
 		}
 		self.rows = rows;
 		self.total = total;
@@ -819,7 +824,8 @@ impl App {
 		if let Some(&(a, b)) = d.files.values().nth(self.file_sel - 1) {
 			self.rows = (a..b).collect();
 			self.total = b - a;
-			self.found = lformat!("{} в файле", "{} in the file", plural(b - a, tr("строка", "line"), tr("строки", "lines"), tr("строк", "lines")));
+			let n = b - a;
+			self.found = Some(lang_text(move || trf!("{} в файле", "{} in the file", plural(n, tr("строка", "line"), tr("строки", "lines"), tr("строк", "lines")))));
 			self.chip = None;
 			self.searched = true;
 			self.selected = None;
@@ -873,12 +879,18 @@ impl App {
 			job.wrap.max_width = w.max(20.0);
 			let z = self.zoom;
 			let fmt = |bg: Color32, color: Color32| egui::TextFormat { font_id: f_body(14.0 * z), color, background: bg, line_height: Some(20.3 * z), ..Default::default() };
+			let label = self.side_label(pair, side, std::ptr::eq(side, &pair.ru));
+			if let Some((t, tag)) = &label {
+				job.append(&format!("{t}\n"), 0.0, egui::TextFormat { font_id: f_semi(12.5 * z), color: if *tag { p.muted } else { p.ok_strong }, line_height: Some(19.0 * z), ..Default::default() });
+			}
+			let pre = label.as_ref().map_or(0, |(t, _)| t.chars().count() + 1);
 			match side {
 				None => job.append(tr("— пусто —", "— empty —"), 0.0, fmt(Color32::TRANSPARENT, p.muted)),
 				Some(s) if pair.service && compare::identifier(&s.text) => {
 					job.append(tr("—НЕ ТРОГАТЬ— ", "-DO NOT TOUCH- "), 0.0, egui::TextFormat { font_id: f_semi(13.0 * z), color: p.warn, line_height: Some(20.3 * z), ..Default::default() });
 					job.append(s.text.trim(), 0.0, fmt(Color32::TRANSPARENT, p.muted));
 				}
+				Some(s) if self.show_codes => codes_into(&mut job, &s.text, &self.terms.2, dict_terms, z, p),
 				Some(s) => {
 					let with_icons = icons_on && crate::crossbell_buttons::has_codes(&s.text);
 					let mut text = if with_icons { compare::clean(&crate::crossbell_buttons::mark_codes(&s.text), true) } else { compare::clean(&s.text, true) };
@@ -893,7 +905,7 @@ impl App {
 					}
 					let chars: Vec<char> = text.chars().collect();
 					let mut mark = vec![0u8; chars.len()];
-					let mut out_n = 0usize;
+					let mut out_n = pre;
 					for (a, b) in compare::highlights(&text, &self.terms.2) {
 						for m in &mut mark[a..b.min(chars.len())] {
 							*m = 1;
@@ -988,14 +1000,62 @@ impl App {
 		}
 		let d = self.data.as_ref()?;
 		let pair = &d.pairs[*self.rows.get(i)?];
-		pair.ru.as_ref().and_then(|s| face_code(&s.text)).or_else(|| pair.en.as_ref().and_then(|s| face_code(&s.text)))
+		pair.ru.as_ref().and_then(|s| face_code(&s.text)).or_else(|| pair.en.as_ref().and_then(|s| face_code(&s.text))).or_else(|| face_code(&pair.skin))
 	}
 
-	/// Character of a row, by the face code in the text (#1110F): the one whose code range contains it.
-	///
-	/// Персонаж строки — по коду лица в тексте (#1110F): тот, в чей диапазон кодов он входит.
+	fn side_label(&self, pair: &compare::Pair, side: &Option<compare::Side>, ru: bool) -> Option<(String, bool)> {
+		let s = side.as_ref()?;
+		if !s.tag.is_empty() {
+			return Some((s.tag.clone(), true));
+		}
+		let names = |side: usize, n: &str| -> Option<String> {
+			match n.strip_prefix(compare::HERO) {
+				Some(h) => self.data.as_ref().and_then(|d| d.names[side].get(&h.parse::<u32>().ok()?).cloned()),
+				None => (!n.is_empty()).then(|| n.to_string()),
+			}
+		};
+		if let Some(n) = names(ru as usize, &s.name) {
+			return Some((n, false));
+		}
+		let listed = || {
+			let id = Self::row_who(pair)?;
+			let r = self.chars.list.iter().find(|r| r.id == id || r.ids.contains(&id))?;
+			let n = r.name.trim_end_matches(tr(" (сцена)", " (scene)")).trim().to_string();
+			(!n.is_empty() && !n.starts_with('(') && n != tr("Система", "System")).then_some(n)
+		};
+		if ru {
+			let en = pair.en.as_ref().and_then(|x| names(0, &x.name)).or_else(listed)?;
+			let id = Self::row_who(pair)?;
+			let ru = self.name_pairs_for(id).into_iter().find(|(e, r, _)| *e == en && !r.is_empty())?.1;
+			return Some((ru, false));
+		}
+		listed().map(|n| (n, false))
+	}
+
+	fn row_pairs(&self, id: u32) -> Vec<(String, String, usize)> {
+		let mut m: HashMap<(String, String), usize> = HashMap::new();
+		for i in self.char_ids(id) {
+			for (e, r, c) in self.name_pairs_for(i) {
+				*m.entry((e, r)).or_default() += c;
+			}
+		}
+		let mut v: Vec<(String, String, usize)> = m.into_iter().map(|((e, r), c)| (e, r, c)).collect();
+		v.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| (&a.0, &a.1).cmp(&(&b.0, &b.1))));
+		v
+	}
+
+	fn name_pairs_for(&self, id: u32) -> Vec<(String, String, usize)> {
+		let Some(d) = self.data.as_ref() else { return Vec::new() };
+		let mut cache = self.name_pairs.borrow_mut();
+		let key = d.pairs.as_ptr() as usize ^ d.pairs.len();
+		if cache.0 != key {
+			*cache = (key, name_pairs(d));
+		}
+		cache.1.get(&id).cloned().unwrap_or_default()
+	}
+
 	fn row_who(pair: &compare::Pair) -> Option<u32> {
-		let code = pair.ru.as_ref().and_then(|s| face_code(&s.text)).or_else(|| pair.en.as_ref().and_then(|s| face_code(&s.text)))?;
+		let code = pair.ru.as_ref().and_then(|s| face_code(&s.text)).or_else(|| pair.en.as_ref().and_then(|s| face_code(&s.text))).or_else(|| face_code(&pair.skin))?;
 		ed7_who(code)
 	}
 
@@ -1006,7 +1066,7 @@ impl App {
 		let d = self.data.as_ref()?;
 		let pair = &d.pairs[*self.rows.get(i)?];
 		let t = pair.en.as_ref().or(pair.ru.as_ref())?;
-		voice_code(&t.text).map(|v| lformat!("голос {v}", "voice {v}"))
+		voice_code(&t.text).map(|v| trf!("голос {v}", "voice {v}"))
 	}
 	/// Portrait by face code (loaded on first display). None if the package has no such face.
 	///
@@ -1056,7 +1116,7 @@ impl App {
 				for r in [false, true] {
 					let rr = half(r).shrink(6.0);
 					let on = r == right;
-					let st = Stroke::new(if on { 2.5 } else { 1.0 }, if on { p.accent } else { p.div });
+					let st = Stroke::new(if on { 2.5 } else { 1.0_f32 }, if on { p.accent } else { p.div });
 					ui.painter().extend(egui::Shape::dashed_line(&[rr.left_top(), rr.right_top(), rr.right_bottom(), rr.left_bottom(), rr.left_top()], st, 8.0, 6.0));
 					ui.painter().text(rr.center(), Align2::CENTER_CENTER, tr("Яп/Англ/Рус файлы", "JP/EN/RU files"), f_semi(22.0), if on { p.accent } else { p.muted });
 				}
@@ -1070,15 +1130,15 @@ impl App {
 			self.ru = dropped[1].display().to_string();
 			self.reset_lang(false);
 			self.reset_lang(true);
-			self.flash(tr("Указаны обе папки — нажмите «Загрузить»", "Both folders are set: click 'Load'"));
+			self.flash(tr("Указаны обе папки — нажмите «Загрузить»", "Both folders are set — click “Load”"));
 		} else if pos.map(|pp| pp.x >= self.drop_split).unwrap_or(!self.en.trim().is_empty()) {
 			self.ru = dropped[0].display().to_string();
 			self.reset_lang(true);
-			self.flash(tr("Правая папка указана", "Right folder set"));
+			self.flash(tr("Правая папка указана", "The right folder is set"));
 		} else {
 			self.en = dropped[0].display().to_string();
 			self.reset_lang(false);
-			self.flash(tr("Левая папка указана", "Left folder set"));
+			self.flash(tr("Левая папка указана", "The left folder is set"));
 		}
 		self.save_settings();
 	}
@@ -1104,9 +1164,45 @@ impl App {
 		let msg = match side {
 			None => tr("Этой строки в файле нет", "This line is not in the file").to_string(),
 			Some(s) => match open_at_line(&s.path, s.line) {
-				Ok(how) => lformat!("Открыто: {} — {how}", "Opened: {}, {how}", s.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+				Ok(how) => trf!("Открыто: {} — {how}", "Opened: {} — {how}", s.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
 				Err(e) => e,
 			},
+		};
+		self.flash(&msg);
+	}
+
+	fn show_name(&mut self, row: usize, ru: bool) {
+		let go: Option<Result<(PathBuf, usize, String), String>> = (|| {
+			let d = self.data.as_ref()?;
+			let pair = d.pairs.get(*self.rows.get(row)?)?;
+			let Some(s) = (if ru { pair.ru.as_ref() } else { pair.en.as_ref() }) else { return Some(Err(tr("Этой строки в файле нет", "This line is not in the file").into())) };
+			if s.name.is_empty() {
+				return Some(Err(tr("У этой строки нет имени говорящего (надпись или рассказ)", "This line has no speaker name (a caption or narration)").into()));
+			}
+			if let Some(h) = s.name.strip_prefix(compare::HERO) {
+				let id: u32 = h.parse().ok()?;
+				let name = d.names[ru as usize].get(&id).cloned().unwrap_or_default();
+				return Some(match d.name_rows[ru as usize].get(&id) {
+					Some((p, l)) => Ok((p.clone(), *l, name)),
+					None => Err(trf!("Героя {id} нет в t_name {} папки", "Character {id} is not in t_name of the {} folder", if ru { tr("правой", "right") } else { tr("левой", "left") })),
+				});
+			}
+			let mut files = vec![s.path.clone()];
+			if let (Some(stem), Some(ext)) = (s.path.file_stem().map(|x| x.to_string_lossy().to_string()), s.path.extension().map(|x| x.to_string_lossy().to_string()))
+				&& let Some((host, n)) = stem.rsplit_once('_')
+				&& !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+			{
+				files.push(s.path.with_file_name(format!("{host}.{ext}")));
+			}
+			Some(Ok(files.iter().find_map(|f| name_line(f, &s.name).map(|l| (f.clone(), l, s.name.clone()))).unwrap_or((s.path.clone(), s.line, s.name.clone()))))
+		})();
+		let msg = match go {
+			Some(Ok((path, line, name))) => match open_at_line(&path, line) {
+				Ok(how) => trf!("Имя «{name}»: {} — {how}", "Name “{name}”: {} — {how}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+				Err(e) => e,
+			},
+			Some(Err(m)) => m,
+			None => return,
 		};
 		self.flash(&msg);
 	}
@@ -1123,7 +1219,7 @@ impl App {
 			_ => (format!("{}\n{}", side(&p.en), side(&p.ru)), tr("оба", "both")),
 		};
 		ctx.copy_text(t);
-		self.flash(&lformat!("Скопировано: {label}", "Copied: {label}"));
+		self.flash(&trf!("Скопировано: {label}", "Copied: {label}"));
 	}
 
 	fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, x0: f32, w: f32, y: f32) {
@@ -1134,12 +1230,12 @@ impl App {
 		let (c1, c2, c3) = (unit, unit, unit * 0.8);
 		let lh = 16.0;
 		let busy = self.loading.is_some();
-		let caption = |ui: &egui::Ui, x: f32, w: f32| {
-			let long = ui.fonts(|f| f.layout_job(caps_job(tr("Английские/Японские/Русские файлы", "English/Japanese/Russian files"), p.muted)));
-			let g = if long.size().x <= w - 8.0 { long } else { ui.fonts(|f| f.layout_job(caps_job(tr("Яп/Англ/Рус файлы", "JP/EN/RU files"), p.muted))) };
+		let caption = |ui: &egui::Ui, x: f32, w: f32, side: &str| {
+			let long = ui.fonts(|f| f.layout_job(caps_job(&trf!("{side}: оригинал или перевод (EN/JP/RU)", "{side}: original or translation (EN/JP/RU)"), p.muted)));
+			let g = if long.size().x <= w - 8.0 { long } else { ui.fonts(|f| f.layout_job(caps_job(&trf!("{side} колонка", "{side} column"), p.muted))) };
 			ui.painter().galley(Pos2::new(x, y), g, p.muted);
 		};
-		caption(ui, x0, c1);
+		caption(ui, x0, c1, tr("Левая", "Left"));
 		let fy = y + lh + 5.0;
 		{
 			let (ch, cl) = path_and_browse(ui, &p, "en", &mut self.en, Rect::from_min_size(Pos2::new(x0, fy), Vec2::new(c1, 36.0)), !busy);
@@ -1156,7 +1252,7 @@ impl App {
 		}
 		let x2 = x0 + c1 + gap;
 		self.drop_split = x2 - gap / 2.0;
-		caption(ui, x2, c2);
+		caption(ui, x2, c2, tr("Правая", "Right"));
 		{
 			let rect = Rect::from_min_size(Pos2::new(x2, fy), Vec2::new(c2, 36.0));
 			let (ch, cl) = path_and_browse(ui, &p, "ru", &mut self.ru, rect, !busy);
@@ -1178,7 +1274,7 @@ impl App {
 			let font = f_body(13.0);
 			let bw = small_button_width(ui, tr("Выбрать", "Choose"), true);
 			let rect = Rect::from_min_max(full_r.min, Pos2::new(full_r.max.x - bw - 8.0, full_r.max.y));
-			ui.painter().rect(rect, 8, p.surface, Stroke::new(1.0, p.div), StrokeKind::Inside);
+			ui.painter().rect(rect, 8, p.surface, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
 			let mut bu = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(rect.max.x + 8.0, rect.min.y), full_r.max)));
 			let resp = small_button(&mut bu, &p, tr("Выбрать", "Choose"), Some("book"), 36.0, true, p.text);
 			let trect = Rect::from_min_max(Pos2::new(rect.min.x + 11.0, rect.min.y), Pos2::new(rect.max.x - 8.0, rect.max.y));
@@ -1186,10 +1282,9 @@ impl App {
 			if self.dict_path.as_os_str().is_empty() {
 				job.append(tr("не выбран", "not chosen"), 0.0, egui::TextFormat { font_id: font.clone(), color: p.muted, ..Default::default() });
 			} else if !self.dict_path.is_file() {
-				// the file was renamed, moved or deleted — not a "dictionary error"
 				job.append(tr("файл не найден", "file not found"), 0.0, egui::TextFormat { font_id: font.clone(), color: p.warn, ..Default::default() });
 			} else if self.dict_err.is_some() {
-				job.append(tr("ошибка в словаре", "dictionary error"), 0.0, egui::TextFormat { font_id: font.clone(), color: p.warn, ..Default::default() });
+				job.append(tr("ошибка в словаре", "error in the dictionary"), 0.0, egui::TextFormat { font_id: font.clone(), color: p.warn, ..Default::default() });
 			} else {
 				let name = self.dict_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
 				job.append(&name, 0.0, egui::TextFormat { font_id: font.clone(), color: p.text, ..Default::default() });
@@ -1198,7 +1293,7 @@ impl App {
 			job.wrap = egui::text::TextWrapping { max_width: trect.width(), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
 			let g = ui.fonts(|f| f.layout_job(job));
 			ui.painter().with_clip_rect(trect).galley(Pos2::new(trect.min.x, trect.center().y - g.size().y / 2.0), g, p.text);
-			let resp = resp.on_hover_text(if let Some(e) = &self.dict_err { e.clone() } else { tr("Словарь: .dat, .json или .txt — подсветка и отметка строк «как в словаре»", "Dictionary: .dat, .json or .txt, used for highlights and for marking lines 'as in the dictionary'").into() });
+			let resp = resp.on_hover_text(if let Some(e) = &self.dict_err { e.clone() } else { tr("Словарь: .dat, .json или .txt — подсветка и отметка строк «как в словаре»", "Dictionary: .dat, .json or .txt — highlighting and marking lines “as in the dictionary”").into() });
 			if resp.clicked() {
 				let start = self.dict_path.parent().map(|d| d.display().to_string()).unwrap_or_default();
 				if let Some(f) = pick_files(&start, tr("Выберите словарь", "Choose a dictionary"), tr("Словарь", "Dictionary"), &["dat", "json", "txt"], false).into_iter().next() {
@@ -1214,12 +1309,12 @@ impl App {
 			if t == 0 { 0.0 } else { l.done.load(Ordering::SeqCst) as f32 / t as f32 }
 		});
 		let status = match prog {
-			Some(pr) => lformat!("Загрузка… {}%", "Loading… {}%", (pr * 100.0).round() as i32),
+			Some(pr) => trf!("Загрузка… {}%", "Loading… {}%", (pr * 100.0).round() as i32),
 			None => self.load_status.clone(),
 		};
 		let mut job = egui::text::LayoutJob::default();
 		if self.load_warn > 0 && prog.is_none() {
-			job.append(&lformat!("Не прочитано: {}", "Not read: {}", plural(self.load_warn, tr("файл", "file"), tr("файла", "files"), tr("файлов", "files"))), 0.0, egui::TextFormat { font_id: f_body(11.0), color: p.warn, ..Default::default() });
+			job.append(&trf!("Не прочитано: {}", "Not read: {}", plural(self.load_warn, tr("файл", "file"), tr("файла", "files"), tr("файлов", "files"))), 0.0, egui::TextFormat { font_id: f_body(11.0), color: p.warn, ..Default::default() });
 		} else {
 			job.append(&status, 0.0, egui::TextFormat { font_id: f_body(11.0), color: p.muted, ..Default::default() });
 		}
@@ -1229,7 +1324,7 @@ impl App {
 		ui.painter().galley(Pos2::new(x4 + (last - g.size().x) / 2.0, y + 2.0), g, p.muted);
 		if self.load_warn > 0
 			&& let Some(d) = &self.data {
-				sresp.on_hover_text(lformat!("{}\n\nНе прочитаны (ошибка в файле — например, «\\» без n):\n{}", "{}\n\nNot read (an error in the file, for example a '\\' without n):\n{}", self.load_status, d.warnings.iter().take(10).cloned().collect::<Vec<_>>().join("\n")));
+				sresp.on_hover_text(trf!("{}\n\nНе прочитаны (ошибка в файле — например, «\\» без n):\n{}", "{}\n\nNot read (an error in the file — e.g. “\\” without n):\n{}", self.load_status, d.warnings.iter().take(10).cloned().collect::<Vec<_>>().join("\n")));
 			}
 		{
 			let rect = Rect::from_min_size(Pos2::new(x4, fy), Vec2::new(last, 36.0));
@@ -1253,7 +1348,7 @@ impl App {
 		let h = 52.0;
 		let bar = Rect::from_min_size(full.min, Vec2::new(full.width(), h));
 		ui.painter().rect_filled(bar, 0, p.surface);
-		ui.painter().line_segment([Pos2::new(bar.min.x, bar.max.y - 0.5), Pos2::new(bar.max.x, bar.max.y - 0.5)], Stroke::new(1.0, p.div));
+		ui.painter().line_segment([Pos2::new(bar.min.x, bar.max.y - 0.5), Pos2::new(bar.max.x, bar.max.y - 0.5)], Stroke::new(1.0_f32, p.div));
 		let (name, ver, games) = ("CrossbellCompare", env!("VER_CROSSBELLCOMPARE"), "Zero · Azure");
 		let ver = format!("{ver}{}", env!("VER_SUFFIX"));
 		let cy = bar.center().y;
@@ -1280,9 +1375,14 @@ impl App {
 			self.save_settings();
 			self.reset_layouts();
 		}
+		if lang_button(&mut r, &p, 30.0) {
+			self.save_settings();
+			self.reset_layouts();
+		}
 		if small_button(&mut r, &p, tr("О программе", "About"), Some("info"), 30.0, true, p.text).clicked() {
 			let st = "CrossbellCompare.ini";
-			self.dialog = Dialog::Info(lformat!("{name} {ver}\nДата сборки: {}\nИгры: {}\n\nНастройки: {}\nПапка программы: {}", "{name} {ver}\nBuild date: {}\nGames: {}\n\nSettings: {}\nProgram folder: {}",
+			self.dialog = Dialog::Info(trf!(
+				"{name} {ver}\nДата сборки: {}\nИгры: {}\n\nНастройки: {}\nПапка программы: {}", "{name} {ver}\nBuild date: {}\nGames: {}\n\nSettings: {}\nProgram folder: {}",
 				build_date(),
 				games.replace(" · ", ", "),
 				exe_dir().join(st).display(),
@@ -1291,13 +1391,8 @@ impl App {
 		}
 		if small_button(&mut r, &p, tr("Подсказки", "Tips"), Some("help"), 30.0, true, p.text).clicked() {
 			self.dialog = Dialog::Info(
-				tr("Ctrl+F — к полю поиска · Enter — найти\nF5 — загрузить заново · Shift+F5 — без кэша\nCtrl+1 / Ctrl+2 — «Сверка» / «Проверки»\nCtrl+колёсико, Ctrl+плюс/минус, Ctrl+0 — масштаб текста таблицы\nF11 — во весь экран\n\nДвойной клик по ячейке — выделить часть текста\nПравый клик — копировать, открыть файл на строке\nCtrl+C — копировать столбец, по которому щёлкнули\nПапки можно перетащить в окно мышью", "Ctrl+F: go to the search field · Enter: search\nF5: reload · Shift+F5: reload without the cache\nCtrl+1 / Ctrl+2: Compare / Checks\nCtrl+wheel, Ctrl+plus/minus, Ctrl+0: table text size\nF11: full screen\n\nDouble-click a cell to select part of its text\nRight-click: copy, open the file at this line\nCtrl+C: copy the clicked column\nFolders can be dragged onto the window").into(),
+				tr("Ctrl+F — к полю поиска · Enter — найти\nF5 — загрузить заново · Shift+F5 — без кэша\nCtrl+1 / Ctrl+2 — «Сверка» / «Проверки»\nCtrl+колёсико, Ctrl+плюс/минус, Ctrl+0 — масштаб текста таблицы\nF11 — во весь экран\n\nДвойной клик по ячейке — выделить часть текста\nПравый клик — копировать, открыть файл на строке\nCtrl+C — копировать столбец, по которому щёлкнули\nПапки можно перетащить в окно мышью", "Ctrl+F — to the search field · Enter — search\nF5 — reload · Shift+F5 — without cache\nCtrl+1 / Ctrl+2 — “Compare” / “Checks”\nCtrl+wheel, Ctrl+plus/minus, Ctrl+0 — table text size\nF11 — full screen\n\nDouble-click a cell — select part of the text\nRight-click — copy, open the file at the line\nCtrl+C — copy the column you clicked\nFolders can be dragged into the window").into(),
 			);
-		}
-		if small_button(&mut r, &p, if ui_en() { "RU" } else { "EN" }, Some("languages"), 30.0, true, p.text).on_hover_text(tr("Switch to English", "Переключить на русский")).clicked() {
-			UI_EN.store(!ui_en(), std::sync::atomic::Ordering::Relaxed);
-			self.save_settings();
-			self.reset_layouts();
 		}
 		let space = r.available_width();
 		let g = ui.painter().layout_no_wrap(games.to_string(), f_body(12.0), p.muted);
@@ -1310,10 +1405,10 @@ impl App {
 	fn search_row(&mut self, ui: &mut egui::Ui, x0: f32, w: f32, y: f32) {
 		let p = self.pal;
 		let h = 42.0;
-		let fbtn = 26.0 * 2.0 + ui.fonts(|f| f.layout_no_wrap(tr("Найти", "Search").into(), f_semi(17.0), p.text).size().x);
+		let fbtn = 26.0 * 2.0 + ui.fonts(|f| f.layout_no_wrap(tr("Найти", "Find").into(), f_semi(17.0), p.text).size().x);
 		let sw = w - fbtn - 12.0;
 		let srect = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(sw, h));
-		ui.painter().rect(srect, 10, p.surface, Stroke::new(1.0, p.accent), StrokeKind::Inside);
+		ui.painter().rect(srect, 10, p.surface, Stroke::new(1.0_f32, p.accent), StrokeKind::Inside);
 		paint_icon(ui, "search", Rect::from_min_size(Pos2::new(srect.min.x + 14.0, srect.center().y - 9.0), Vec2::splat(18.0)), p.accent);
 		let trect = Rect::from_min_max(Pos2::new(srect.min.x + 14.0 + 18.0 + 10.0, srect.min.y), Pos2::new(srect.max.x - 14.0, srect.max.y));
 		let mut c = ui.new_child(egui::UiBuilder::new().max_rect(trect).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -1321,15 +1416,20 @@ impl App {
 			.id(egui::Id::new("search_field"))
 			.frame(false)
 			.font(f_body(16.0))
-			.hint_text(egui::RichText::new(tr("Слово на Яп, Англ, Рус", "A word in JP, EN or RU")).color(p.muted))
+			.hint_text(egui::RichText::new(tr("Слово на Яп, Англ, Рус", "Word in JP, EN, RU")).color(p.muted))
 			.desired_width(trect.width())
 			.margin(egui::Margin::ZERO);
 		let resp = c.add(te);
 		text_menu(&resp, egui::Id::new("search_field"), &mut self.search, true);
 		crate::extra::watch(ui.ctx(), &mut self.search);
+		if self.search.trim().is_empty() && !self.terms.2.is_empty() {
+			self.terms = Default::default();
+			self.query.clear();
+			self.reset_layouts();
+		}
 		let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 		let mut r = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(srect.max.x + 12.0, y), Vec2::new(fbtn, h))));
-		let find = primary_button_icon(&mut r, &p, tr("Найти", "Search"), Some("search"), Vec2::new(fbtn, h), 10, f_semi(17.0), true).clicked();
+		let find = primary_button_icon(&mut r, &p, tr("Найти", "Find"), Some("search"), Vec2::new(fbtn, h), 10, f_semi(17.0), true).clicked();
 		if enter || find {
 			self.save_settings();
 			self.do_search();
@@ -1339,7 +1439,7 @@ impl App {
 		}
 	}
 
-	fn options_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, x0: f32, w: f32, y: f32) {
+	fn options_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, x0: f32, w: f32, y: f32) -> f32 {
 		let p = self.pal;
 		let row = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, 30.0));
 		let mut r = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -1365,28 +1465,37 @@ impl App {
 			}
 		}
 		let mut ok = self.mark_ok;
-		if checkbox(&mut r, &p, &mut ok, tr("Отмечать «как в словаре»", "Mark 'as in the dictionary'"), 16.0, f_body(13.0)).on_hover_text(tr("Строка зелёная, если в переводе стоят слова из словаря", "A line is green if the translation uses the dictionary's words")).changed() {
+		if checkbox(&mut r, &p, &mut ok, tr("Отмечать «как в словаре»", "Mark “as in the dictionary”"), 16.0, f_body(13.0)).on_hover_text(tr("Строка зелёная, если в переводе стоят слова из словаря", "The line is green if the translation uses words from the dictionary")).changed() {
 			self.mark_ok = ok;
 			self.save_settings();
 			self.reset_layouts();
 		}
+		let mut codes = self.show_codes;
+		if checkbox(&mut r, &p, &mut codes, tr("коды", "codes"), 16.0, f_body(13.0)).on_hover_text(tr("Показывать коды из скрипта серым. Двойной щелчок и «Копировать столбец» — всегда только текст", "Show script codes in grey. Double-click and “Copy column” always copy the text only")).changed() {
+			self.show_codes = codes;
+			self.save_settings();
+			self.reset_layouts();
+		}
 		let left_used = r.min_rect().max.x - x0 + 18.0;
+		let two = left_used + self.opt_btn_w + 12.0 + 160.0 + 50.0 > w;
+		let (row, left_used) = if two { (Rect::from_min_size(Pos2::new(x0, y + 36.0), Vec2::new(w, 30.0)), 0.0) } else { (row, left_used) };
 		let mut r = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
 		r.spacing_mut().item_spacing.x = 10.0;
 		let _ = ctx;
-		let bl = if self.btn.on { lformat!("Значки: {}", "Icons: {}", crate::crossbell_buttons::devices()[self.btn.device]) } else { tr("Значки кнопок: выкл", "Button icons: off").to_string() };
+		let bl = if self.btn.on { trf!("Значки: {}", "Icons: {}", crate::crossbell_buttons::devices()[self.btn.device]) } else { tr("Значки кнопок: выкл", "Button icons: off").to_string() };
 		if small_button(&mut r, &p, &bl, Some("gamepad"), 30.0, true, if self.btn.on { p.accent_strong } else { p.text }).on_hover_text(tr("Значки предметов и кнопок вместо кодов <I…> в тексте", "Item and button icons instead of <I…> codes in the text")).clicked() {
 			self.btn_open = true;
 		}
 		{
 			let on = self.chars.open;
-			if small_button(&mut r, &p, tr("Персонажи", "Characters"), Some("filter"), 30.0, self.data.is_some(), if on { p.accent_strong } else { p.text }).on_hover_text(tr("Все реплики выбранного персонажа", "All lines of the chosen character")).clicked() {
+			if small_button(&mut r, &p, tr("Персонажи", "Characters"), Some("filter"), 30.0, self.data.is_some(), if on { p.accent_strong } else { p.text }).on_hover_text(tr("Все реплики выбранного персонажа", "All lines of the selected character")).clicked() {
 				self.chars.open = !on;
 				if on {
 					self.chars_select(None);
 				}
 			}
 		}
+		self.opt_btn_w = r.min_rect().width();
 		r.add_space(12.0);
 		let files: Vec<(String, usize)> = self.data.as_ref().map(|d| d.files.iter().map(|(k, (a, b))| (k.clone(), b - a)).collect()).unwrap_or_default();
 		let cw = (w * 0.22).clamp(220.0, 380.0).min((r.available_width() - left_used - 60.0).max(160.0));
@@ -1396,6 +1505,7 @@ impl App {
 		if r.available_width() - left_used >= 40.0 {
 			r.label(egui::RichText::new(tr("Файл", "File")).font(f_body(13.0)).color(p.muted));
 		}
+		if two { 66.0 } else { 30.0 }
 	}
 
 	fn result_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, x0: f32, w: f32, y: f32) {
@@ -1403,11 +1513,11 @@ impl App {
 		let mut x = x0;
 		let cy = y + 13.0;
 		if self.searched {
-			let g = ui.painter().layout_no_wrap(self.found.clone(), f_semi(19.0), p.text);
+			let g = ui.painter().layout_no_wrap(self.found.as_ref().map(|f| f()).unwrap_or_default(), f_semi(19.0), p.text);
 			let gw = g.size().x;
 			ui.painter().galley(Pos2::new(x, cy - g.size().y / 2.0), g, p.text);
 			x += gw + 14.0;
-			if let (Some(chip), true) = (&self.chip, self.file_sel == 0) {
+			if let (Some(chip), true) = (self.chip.as_ref().map(|f| f()), self.file_sel == 0) {
 				let max = (x0 + w - x) * 0.55;
 				let mut job = egui::text::LayoutJob::single_section(chip.clone(), egui::TextFormat { font_id: f_body(12.0), color: p.text, ..Default::default() });
 				job.wrap = egui::text::TextWrapping { max_width: max, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
@@ -1477,7 +1587,7 @@ impl App {
 
 	fn table(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect) {
 		let p = self.pal;
-		ui.painter().rect(rect, 12, Color32::TRANSPARENT, Stroke::new(1.0, p.div), StrokeKind::Inside);
+		ui.painter().rect(rect, 12, Color32::TRANSPARENT, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
 		let inner = rect.shrink(1.0);
 		let head_h = 34.0;
 		let wfile = clamp_safe(self.col_file, 90.0, inner.width() * 0.4);
@@ -1498,14 +1608,14 @@ impl App {
 					let busy = self.loading.is_some();
 					let resp = ui.interact(r, ui.id().with(("collang", c, k)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
 					let fill = if on { p.sel } else if resp.hovered() && !busy { p.div2 } else { Color32::TRANSPARENT };
-					ui.painter().rect(r, 6, fill, Stroke::new(1.0, if on { p.accent } else { p.div }), StrokeKind::Inside);
+					ui.painter().rect(r, 6, fill, Stroke::new(1.0_f32, if on { p.accent } else { p.div }), StrokeKind::Inside);
 					ui.painter().text(r.center(), Align2::CENTER_CENTER, t, f_semi(12.0), if on { p.accent } else { p.muted });
 					if resp.clicked() && !on && !busy {
 						switch = Some((right, jp));
 					}
 				}
 			} else {
-				let t = if self.col_lang[c].is_empty() { tr("Яп, Англ, Рус", "JP, EN, RU") } else { self.col_lang[c] };
+				let t = if self.col_lang[c].is_empty() { tr("Яп, Англ, Рус", "JP, EN, RU") } else { lang_name_now(self.col_lang[c]) };
 				ui.painter().galley(Pos2::new(x, inner.min.y + 11.0), ui.fonts(|f| f.layout_job(caps_job(t, p.muted))), p.muted);
 			}
 		}
@@ -1525,9 +1635,8 @@ impl App {
 			self.start_load(ctx);
 		}
 		let hy = inner.min.y + head_h;
-		ui.painter().line_segment([Pos2::new(inner.min.x, hy), Pos2::new(inner.max.x, hy)], Stroke::new(1.0, p.div));
-		for k in 1..=2 {
-			let x = xs[k];
+		ui.painter().line_segment([Pos2::new(inner.min.x, hy), Pos2::new(inner.max.x, hy)], Stroke::new(1.0_f32, p.div));
+		for (k, &x) in xs.iter().enumerate().take(3).skip(1) {
 			let hr = Rect::from_min_max(Pos2::new(x - 4.0, inner.min.y), Pos2::new(x + 4.0, inner.max.y));
 			let resp = ui.interact(hr, ui.id().with(("colsep", k)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
 			if resp.dragged() {
@@ -1557,16 +1666,15 @@ impl App {
 		let tw_ru = wru - 24.0;
 		let n = self.rows.len();
 		if self.data.is_none() || n == 0 {
-			for k in 1..=2 {
-				// empty table: dividers only in the header, so the centered hint is not crossed out
-				ui.painter().line_segment([Pos2::new(xs[k], inner.min.y), Pos2::new(xs[k], hy)], Stroke::new(1.0, p.text.gamma_multiply(0.2)));
+			for &x in &xs[1..=2] {
+				ui.painter().line_segment([Pos2::new(x, inner.min.y), Pos2::new(x, hy)], Stroke::new(1.0_f32, p.text.gamma_multiply(0.2)));
 			}
 			let msg = if self.loading.is_some() && self.search_pending {
-				tr("Идёт загрузка — поиск выполнится, когда файлы загрузятся", "Loading: the search will run once the files are loaded")
+				tr("Идёт загрузка — поиск выполнится, когда файлы загрузятся", "Loading — the search will run when the files are loaded")
 			} else if self.loading.is_some() {
 				tr("Загрузка…", "Loading…")
 			} else if self.data.is_none() {
-				tr("Укажите папки и нажмите «Загрузить»", "Choose the folders and click 'Load'")
+				tr("Укажите папки и нажмите «Загрузить»", "Set the folders and click “Load”")
 			} else if self.searched {
 				tr("Ничего не найдено", "Nothing found")
 			} else {
@@ -1636,8 +1744,7 @@ impl App {
 			let origin = ui.min_rect().min;
 			let mut y = 0.0;
 			let mut first = true;
-			for i in 0..n {
-				let h = heights[i];
+			for (i, &h) in heights.iter().enumerate().take(n) {
 				if y + h < vp.min.y {
 					y += h;
 					continue;
@@ -1683,17 +1790,19 @@ impl App {
 				if let (Some(t), true) = (&face, face_w > 0.0) {
 					let r = Rect::from_min_size(Pos2::new(rr.min.x + wfile - 10.0 - FACE, (rr.center().y - 0.5 - FACE / 2.0).round()), Vec2::splat(FACE));
 					ui.painter().image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-					ui.painter().rect_stroke(r, 4, Stroke::new(1.0, p.text.gamma_multiply(0.35)), StrokeKind::Inside);
+					ui.painter().rect_stroke(r, 4, Stroke::new(1.0_f32, p.text.gamma_multiply(0.35)), StrokeKind::Inside);
 				}
 				let fr = Rect::from_min_size(Pos2::new(fx, rr.min.y + 9.0), Vec2::new(wfile - 24.0 - face_w, 16.0));
 				paint_text_clipped(ui, fr, &display_name(pair), f_mono(11.5), p.muted, Align2::LEFT_TOP);
-				let where_ = if line > 0 { lformat!("стр. {line}", "line {line}") } else { pair.id.clone() };
+				let where_ = if line > 0 { trf!("стр. {line}", "line {line}") } else { pair.id.clone() };
 				ui.painter().text(Pos2::new(fx, rr.min.y + 26.0), Align2::LEFT_TOP, where_, f_mono(11.5), p.muted);
 				if let Some(v) = self.row_voice(i) {
 					let vr = Rect::from_min_size(Pos2::new(fx, rr.min.y + 43.0), Vec2::new(wfile - 24.0 - face_w, 16.0));
 					let vresp = ui.interact(vr, ui.id().with(("voice", i)), Sense::hover());
-					paint_text_clipped(ui, vr, &format!("♪ {v}"), f_body(11.5), p.accent, Align2::LEFT_TOP);
-					vresp.on_hover_text(tr("Озвученная реплика: в игре звучит голос (номер файла озвучки)", "Voiced line: the game plays a voice (voice file number)"));
+					let shown = v.rsplit_once(' ').map_or(v.as_str(), |x| x.0);
+					paint_text_clipped(ui, vr, &format!("♪ {shown}"), f_body(11.5), p.accent, Align2::LEFT_TOP);
+					let file = v.rsplit(' ').next().and_then(|n| n.parse::<u32>().ok()).map(|n| format!("v{n:09}.opus")).unwrap_or_default();
+					vresp.on_hover_text(trf!("Файл озвучки: {file}", "Voice file: {file}"));
 				}
 				let ex = rr.min.x + wfile + 12.0;
 				let rx = rr.min.x + wfile + wen + 12.0;
@@ -1728,8 +1837,8 @@ impl App {
 			}
 		});
 		let _ = hover_pos;
-		for k in 1..=2 {
-			ui.painter().line_segment([Pos2::new(xs[k], inner.min.y), Pos2::new(xs[k], inner.max.y)], Stroke::new(1.0, p.text.gamma_multiply(0.2)));
+		for &x in &xs[1..=2] {
+			ui.painter().line_segment([Pos2::new(x, inner.min.y), Pos2::new(x, inner.max.y)], Stroke::new(1.0_f32, p.text.gamma_multiply(0.2)));
 		}
 		if let Some((i, col, dbl, right)) = clicked {
 			self.selected = Some(i);
@@ -1773,7 +1882,7 @@ impl App {
 			let area = egui::Area::new(egui::Id::new("inline_cell")).order(egui::Order::Foreground).fixed_pos(cell.min).show(ctx, |ui| {
 				egui::Frame::new()
 					.fill(p.bg)
-					.stroke(Stroke::new(1.0, p.accent))
+					.stroke(Stroke::new(1.0_f32, p.accent))
 					.corner_radius(8)
 					.inner_margin(egui::Margin::symmetric(8, 6))
 					.shadow(egui::epaint::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(46) })
@@ -1820,10 +1929,12 @@ impl App {
 		}
 		let Some((row, _)) = self.menu else { return };
 		let pos = self.menu.map(|m| m.1).unwrap_or_default();
-		let items: [(&str, Option<u8>); 8] = [(tr("Копировать левый столбец", "Copy the left column"), Some(1)), (tr("Копировать правый столбец", "Copy the right column"), Some(2)), (tr("Копировать оба", "Copy both"), Some(0)), ("", None), (tr("Копировать имя файла", "Copy the file name"), Some(3)), ("", None), (tr("Открыть файл слева", "Open the left file"), Some(4)), (tr("Открыть файл справа", "Open the right file"), Some(5))];
+		let items: [(&str, Option<u8>); 7] = [(tr("Показать имя слева", "Show the name on the left"), Some(6)), (tr("Показать имя справа", "Show the name on the right"), Some(7)), ("", None), (tr("Копировать имя файла", "Copy the file name"), Some(3)), ("", None), (tr("Открыть файл слева", "Open the left file"), Some(4)), (tr("Открыть файл справа", "Open the right file"), Some(5))];
 		match Self::menu_popup(&self.pal, ctx, "row_menu", pos, &items) {
 			Some(Some(w)) => {
-				if w >= 4 {
+				if w >= 6 {
+					self.show_name(row, w == 7);
+				} else if w >= 4 {
 					self.open_file(row, w == 5);
 				} else {
 					self.copy(ctx, row, w);
@@ -1849,7 +1960,7 @@ impl App {
 		let area = egui::Area::new(egui::Id::new(id)).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
 			egui::Frame::new()
 				.fill(p.bg)
-				.stroke(Stroke::new(1.0, p.div))
+				.stroke(Stroke::new(1.0_f32, p.div))
 				.corner_radius(10)
 				.inner_margin(egui::Margin::same(5))
 				.shadow(egui::epaint::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(64) })
@@ -1859,7 +1970,7 @@ impl App {
 						match what {
 							None => {
 								let (r, _) = ui.allocate_exact_size(Vec2::new(250.0, 9.0), Sense::hover());
-								ui.painter().line_segment([Pos2::new(r.min.x + 6.0, r.center().y), Pos2::new(r.max.x - 6.0, r.center().y)], Stroke::new(1.0, p.div));
+								ui.painter().line_segment([Pos2::new(r.min.x + 6.0, r.center().y), Pos2::new(r.max.x - 6.0, r.center().y)], Stroke::new(1.0_f32, p.div));
 							}
 							Some(w) => {
 								let (r, resp) = ui.allocate_exact_size(Vec2::new(250.0, 30.0), Sense::click());
@@ -1893,6 +2004,10 @@ impl App {
 
 impl eframe::App for App {
 	fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+		fit_min_size(ctx, [960.0, 600.0]);
+		theme_frame(ctx, &mut self.pal);
+		relive(&mut self.load_status, &mut self.load_live);
+		window_title(ctx, TITLE_ED7_MAIN, TITLE_ED7_MAIN_EN);
 		self.show(ctx);
 	}
 
@@ -1967,7 +2082,7 @@ impl App {
 				let z = z.clamp(0.7, 2.0);
 				if (z - self.zoom).abs() > 0.001 {
 					self.zoom = z;
-					self.flash(&lformat!("Масштаб текста: {:.0}%", "Text size: {:.0}%", z * 100.0));
+					self.flash(&trf!("Масштаб текста: {:.0}%", "Text size: {:.0}%", z * 100.0));
 				}
 			}
 		}
@@ -1984,11 +2099,11 @@ impl App {
 			let mismatch = if self.game_ok { None } else { self.data.as_ref().and_then(|d| d.game_warning.clone()) };
 			if let Some(msg) = mismatch {
 				let r = Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x0 + w, full.max.y - 22.0));
-				ui.painter().rect(r, 12, Color32::TRANSPARENT, Stroke::new(1.0, p.warn), StrokeKind::Inside);
+				ui.painter().rect(r, 12, Color32::TRANSPARENT, Stroke::new(1.0_f32, p.warn), StrokeKind::Inside);
 				let c = r.center();
 				ui.painter().text(Pos2::new(c.x, c.y - 52.0), Align2::CENTER_CENTER, tr("Файлы из разных игр", "Files from different games"), f_semi(20.0), p.warn);
 				let mut job = egui::text::LayoutJob::single_section(
-					lformat!("{msg}\nСтроки не показаны: пары в них были бы неверными. Укажите файлы одной игры.", "{msg}\nLines are not shown because their pairs would be wrong. Choose files from one game."),
+					trf!("{msg}\nСтроки не показаны: пары в них были бы неверными. Укажите файлы одной игры.", "{msg}\nThe lines are not shown: their pairs would be wrong. Set files from one game."),
 					egui::TextFormat { font_id: f_body(14.0), color: p.text, line_height: Some(21.0), ..Default::default() },
 				);
 				job.wrap.max_width = (w - 80.0).min(760.0);
@@ -2011,8 +2126,7 @@ impl App {
 			}
 			self.search_row(ui, x0, w, y);
 			y += 42.0 + 12.0;
-			self.options_row(ui, ctx, x0, w, y);
-			y += 30.0 + 16.0;
+			y += self.options_row(ui, ctx, x0, w, y) + 16.0;
 			self.result_row(ui, ctx, x0, w, y);
 			y += 26.0 + 10.0;
 			let mut trect = Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x0 + w, full.max.y - 22.0));
@@ -2112,6 +2226,7 @@ fn display_name(p: &compare::Pair) -> String {
 }
 
 const TITLE_ED7_MAIN: &str = concat!("Translation compare (CrossbellCompare) ", env!("VER_CROSSBELLCOMPARE"), env!("VER_SUFFIX"), " — Trails from Zero / Trails to Azure");
+const TITLE_ED7_MAIN_EN: &str = concat!("Zero/Azure translation compare (CrossbellCompare) ", env!("VER_CROSSBELLCOMPARE"), env!("VER_SUFFIX"), " — Trails from Zero / Trails to Azure");
 
 /// Starts CrossbellCompare; the game (needed to read .bin) is detected from the English folder.
 ///
@@ -2129,6 +2244,7 @@ pub fn run_ed7_main() {
 				self.cache = (en, t);
 			}
 			compare::set_ed7(Some(self.cache.1.unwrap_or(crossbell_tool::crossbell::scena::Title::Zero)));
+			window_title(ctx, TITLE_ED7_MAIN, TITLE_ED7_MAIN_EN);
 			self.app.show(ctx);
 		}
 		fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -2163,6 +2279,7 @@ struct Chars {
 	///
 	/// скрыть в списке персонажей без портрета
 	only_faces: bool,
+	name_q: String,
 }
 
 struct CharRow {
@@ -2187,15 +2304,46 @@ struct CharRow {
 	range: Vec<(u32, u32)>,
 }
 
-/// Character names by face codes: (first code, last code, list name, in-game name) from "Zero/names.tsv" /
-/// "Azure/names.tsv". The list name is the key telling which ranges are one character; the in-game name is shown
-/// (as the game labels their lines). An older file without the 4th column uses the list name.
-///
-/// Zero / Azure: имена персонажей по кодам лиц — (первый код, последний код, имя из списка, имя в игре) из
-/// «Zero/names.tsv» / «Azure/names.tsv». Имя из списка (Портреты_персонажей.txt) — ключ: какие диапазоны — один персонаж;
-/// показывается имя в игре (как игра подписывает его реплики). В старом файле без 4-го столбца — имя из списка.
+fn debug_scene(file: &str) -> bool {
+	file.rsplit(['/', '\\']).next().is_some_and(|f| f.starts_with("a0"))
+}
+
+fn line_names(d: &compare::Data, p: &compare::Pair) -> (String, String) {
+	let side_name = |side: &Option<compare::Side>, k: usize| -> String {
+		let Some(x) = side.as_ref().filter(|x| x.tag.is_empty()) else { return String::new() };
+		let n = match x.name.strip_prefix(compare::HERO) {
+			Some(h) => h.parse::<u32>().ok().and_then(|h| d.names[k].get(&h).cloned()).unwrap_or_default(),
+			None => x.name.clone(),
+		};
+		let service = ["CH", "Npl", "Нпл"].iter().any(|p| n.strip_prefix(p).is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit())));
+		if service { String::new() } else { n }
+	};
+	(side_name(&p.en, 0), side_name(&p.ru, 1))
+}
+
+fn name_pairs(d: &compare::Data) -> HashMap<u32, Vec<(String, String, usize)>> {
+	let mut m: HashMap<u32, HashMap<(String, String), usize>> = HashMap::new();
+	for p in &d.pairs {
+		if debug_scene(&p.file) {
+			continue;
+		}
+		let (e, r) = line_names(d, p);
+		if let (Some(w), false) = (App::row_who(p), e.is_empty() && r.is_empty()) {
+			*m.entry(w).or_default().entry((e, r)).or_default() += 1;
+		}
+	}
+	m.into_iter()
+		.map(|(w, c)| {
+			let mut v: Vec<(String, String, usize)> = c.into_iter().map(|((e, r), n)| (e, r, n)).collect();
+			v.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| (&a.0, &a.1).cmp(&(&b.0, &b.1))));
+			(w, v)
+		})
+		.collect()
+}
+
 fn ed7_names() -> &'static Vec<(u32, u32, String, String)> {
-	static T: std::sync::OnceLock<std::sync::Mutex<HashMap<&'static str, &'static Vec<(u32, u32, String, String)>>>> = std::sync::OnceLock::new();
+	type Names = &'static Vec<(u32, u32, String, String)>;
+	static T: std::sync::OnceLock<std::sync::Mutex<HashMap<&'static str, Names>>> = std::sync::OnceLock::new();
 	let dir = if matches!(compare::ed7(), Some(crossbell_tool::crossbell::scena::Title::Azure)) { "Azure" } else { "Zero" };
 	let mut m = T.get_or_init(Default::default).lock().unwrap();
 	m.entry(dir).or_insert_with(|| {
@@ -2275,12 +2423,58 @@ impl App {
 		self.chars.list.iter().find(|r| r.id == id).map(|r| r.ids.clone()).unwrap_or_else(|| vec![id])
 	}
 
+	fn chars_name_search(&mut self, q: String) {
+		let was = !self.chars.name_q.is_empty();
+		self.chars.name_q.clear();
+		let Some(d) = self.data.as_ref() else { return };
+		let rows: Vec<usize> = if q.chars().count() < 3 {
+			Vec::new()
+		} else {
+			(0..d.pairs.len())
+				.filter(|&i| {
+					if debug_scene(&d.pairs[i].file) {
+						return false;
+					}
+					let p = &d.pairs[i];
+					let (e, r) = line_names(d, p);
+					e.to_lowercase().contains(&q) || r.to_lowercase().contains(&q)
+				})
+				.collect()
+		};
+		if rows.is_empty() {
+			if was {
+				self.chars_select(None);
+			}
+			if q.chars().count() >= 3 {
+				self.chars.name_q = q;
+			}
+			return;
+		}
+		self.chars.sel = None;
+		let (c, shown) = (rows.len(), self.chars.q.trim().to_string());
+		self.found = Some(lang_text(move || format!("«{shown}»: {}", plural(c, tr("реплика", "line"), tr("реплики", "lines"), tr("реплик", "lines")))));
+		self.total = rows.len();
+		self.rows = rows;
+		self.searched = true;
+		self.chars.name_q = q;
+		self.file_sel = 0;
+		self.chip = None;
+		self.selected = None;
+		self.inline = None;
+		self.scroll_top = true;
+		self.reset_layouts();
+	}
+
 	/// Shows all lines of a character (None clears the selection).
 	///
 	/// Показать все реплики персонажа (None — снять выбор).
 	fn chars_select(&mut self, id: Option<u32>) {
 		self.chars.sel = id;
-		if !self.search.trim().is_empty() && self.data.is_some() && self.loading.is_none() {
+		if id.is_some() && !self.search.trim().is_empty() {
+			self.search.clear();
+			self.query.clear();
+			self.terms = Default::default();
+		} else if id.is_none() && !self.search.trim().is_empty() && self.data.is_some() && self.loading.is_none() {
 			self.do_search();
 			return;
 		}
@@ -2290,15 +2484,15 @@ impl App {
 				let ids = self.char_ids(id);
 				let all: Vec<usize> = (0..d.pairs.len()).filter(|&i| Self::row_who(&d.pairs[i]).is_some_and(|w| ids.contains(&w))).collect();
 				let name = self.chars.list.iter().find(|r| r.id == id).map(|r| r.name.clone()).unwrap_or_default();
-				let n = plural(all.len(), tr("реплика", "line"), tr("реплики", "lines"), tr("реплик", "lines"));
-				self.found = format!("{name}: {n}");
+				let (c, name) = (all.len(), name.clone());
+				self.found = Some(lang_text(move || format!("{name}: {}", plural(c, tr("реплика", "line"), tr("реплики", "lines"), tr("реплик", "lines")))));
 				self.total = all.len();
 				self.rows = all;
 				self.searched = true;
 			}
 			None => {
 				self.rows.clear();
-				self.found.clear();
+				self.found = None;
 				self.total = 0;
 				self.searched = false;
 			}
@@ -2314,10 +2508,10 @@ impl App {
 	fn chars_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect) {
 		let p = self.pal;
 		self.chars_build();
-		ui.painter().rect(rect, 10, p.surface, Stroke::new(1.0, p.div), StrokeKind::Inside);
+		ui.painter().rect(rect, 10, p.surface, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
 		let inner = rect.shrink(10.0);
 		let sr = Rect::from_min_size(inner.min, Vec2::new(inner.width(), 32.0));
-		ui.painter().rect(sr, 8, p.bg, Stroke::new(1.0, p.div), StrokeKind::Inside);
+		ui.painter().rect(sr, 8, p.bg, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
 		let mut c = ui.new_child(egui::UiBuilder::new().max_rect(sr.shrink2(Vec2::new(10.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
 		let hint = tr("Имя или код лица (ka00800)", "Name or face code (ka00800)");
 		let qr = c.add(egui::TextEdit::singleline(&mut self.chars.q).id(egui::Id::new("chars_q")).frame(false).font(f_body(13.0)).hint_text(egui::RichText::new(hint).color(p.muted)).desired_width(sr.width() - 20.0).margin(egui::Margin::ZERO));
@@ -2325,6 +2519,10 @@ impl App {
 		let cr = Rect::from_min_size(Pos2::new(inner.min.x, sr.max.y + 6.0), Vec2::new(inner.width(), 22.0));
 		let mut cc = ui.new_child(egui::UiBuilder::new().max_rect(cr).layout(egui::Layout::left_to_right(egui::Align::Center)));
 		checkbox(&mut cc, &p, &mut self.chars.only_faces, tr("Только с портретом", "Only with a portrait"), 16.0, f_body(12.5));
+		let nq = self.chars.q.trim().to_lowercase();
+		if nq != self.chars.name_q {
+			self.chars_name_search(nq);
+		}
 		let q = self.chars.q.trim().to_lowercase();
 		let code: Option<u32> = q.strip_prefix("ka").unwrap_or(&q).parse().ok();
 		let shown: Vec<usize> = (0..self.chars.list.len())
@@ -2333,6 +2531,7 @@ impl App {
 				(!self.chars.only_faces || r.face.is_some())
 					&& (q.is_empty()
 					|| r.name.to_lowercase().contains(&q)
+					|| self.row_pairs(r.id).iter().any(|(e, ru, _)| e.to_lowercase().contains(&q) || ru.to_lowercase().contains(&q))
 					|| r.model.to_lowercase().contains(&q)
 					|| r.ids.iter().any(|i| i.to_string() == q)
 					|| r.face.as_ref().is_some_and(|f| f.1.to_lowercase().contains(&q))
@@ -2341,13 +2540,16 @@ impl App {
 			.collect();
 		let tex: Vec<Option<egui::TextureHandle>> = shown.iter().map(|&k| self.chars.list[k].face.as_ref().map(|f| f.0)).collect::<Vec<_>>().into_iter().map(|c| c.and_then(|c| self.face(ctx, c))).collect();
 		let lr = Rect::from_min_max(Pos2::new(inner.min.x, cr.max.y + 6.0), inner.max);
+		let sel_pairs = self.chars.sel.map(|id| self.row_pairs(id)).unwrap_or_default();
 		let mut pick = None;
 		let mut lu = ui.new_child(egui::UiBuilder::new().max_rect(lr));
 		egui::ScrollArea::vertical().id_salt("chars_list").auto_shrink([false, false]).show(&mut lu, |ui| {
 			for (j, &k) in shown.iter().enumerate() {
 				let r = &self.chars.list[k];
-				let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 74.0), Sense::click());
-				if self.chars.sel == Some(r.id) {
+				let sel = self.chars.sel == Some(r.id);
+				let extra = if sel && !sel_pairs.is_empty() { sel_pairs.len() as f32 * 18.0 + 8.0 } else { 0.0 };
+				let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 74.0 + extra), Sense::click());
+				if sel {
 					ui.painter().rect_filled(row, 6, p.sel);
 				} else if resp.hovered() {
 					ui.painter().rect_filled(row, 6, p.div2);
@@ -2358,16 +2560,27 @@ impl App {
 						ui.painter().image(t.id(), fr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
 					}
 					None => {
-						ui.painter().rect(fr, 6, Color32::TRANSPARENT, Stroke::new(1.0, p.div), StrokeKind::Inside);
+						ui.painter().rect(fr, 6, Color32::TRANSPARENT, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
 					}
 				}
 				if tex[j].is_some() {
-					ui.painter().rect_stroke(fr, 4, Stroke::new(1.0, p.text.gamma_multiply(0.35)), StrokeKind::Inside);
+					ui.painter().rect_stroke(fr, 4, Stroke::new(1.0_f32, p.text.gamma_multiply(0.35)), StrokeKind::Inside);
 				}
 				let tx = fr.max.x + 8.0;
 				let tw = row.max.x - tx - 4.0;
 				paint_text_clipped(ui, Rect::from_min_size(Pos2::new(tx + 4.0, row.min.y + 13.0), Vec2::new(tw - 4.0, 27.0)), &r.name, f_body(17.0), p.text, Align2::LEFT_TOP);
 				paint_text_clipped(ui, Rect::from_min_size(Pos2::new(tx + 4.0, row.min.y + 38.0), Vec2::new(tw - 4.0, 18.0)), &plural(r.lines, tr("реплика", "line"), tr("реплики", "lines"), tr("реплик", "lines")), f_body(14.0), p.muted, Align2::LEFT_TOP);
+				if sel {
+					let (x0, x1) = (tx + 4.0, row.max.x - 8.0);
+					for (m, (e, ru, c)) in sel_pairs.iter().enumerate() {
+						let y = row.min.y + 76.0 + m as f32 * 18.0;
+						let cnt = c.to_string();
+						let cw = ui.painter().layout_no_wrap(cnt.clone(), f_mono(11.5), p.muted).size().x;
+						let dash = |s: &String| if s.is_empty() { "—".to_string() } else { s.clone() };
+						paint_text_clipped(ui, Rect::from_min_size(Pos2::new(x0, y), Vec2::new(x1 - x0 - cw - 8.0, 18.0)), &format!("{} → {}", dash(e), dash(ru)), f_body(12.5), p.text, Align2::LEFT_TOP);
+						ui.painter().text(Pos2::new(x1, y + 1.0), Align2::RIGHT_TOP, cnt, f_mono(11.5), p.muted);
+					}
+				}
 				if resp.clicked() {
 					pick = Some(r.id);
 				}
@@ -2385,7 +2598,7 @@ fn read_set(path: &std::path::Path, lower: bool) -> HashSet<String> {
 		.unwrap_or_default()
 }
 
-fn write_set(path: &std::path::Path, head: &str, set: &HashSet<String>) {
+fn write_set(path: &std::path::Path, head: &str, set: &HashSet<String>) -> Result<(), String> {
 	let mut v: Vec<&String> = set.iter().collect();
 	v.sort();
 	let mut s = format!("\u{feff}# {head}\r\n");
@@ -2396,11 +2609,67 @@ fn write_set(path: &std::path::Path, head: &str, set: &HashSet<String>) {
 	if let Some(d) = path.parent() {
 		let _ = std::fs::create_dir_all(d);
 	}
-	let _ = std::fs::write(path, s);
+	std::fs::write(path, s).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn kinds() -> [(&'static str, &'static str); 3] {
 	[("json", tr("диалоги .json", "dialogues .json")), ("xlsx", tr("таблицы .xlsx", "tables .xlsx")), ("yaml", tr("интерфейс .yaml", "interface .yaml"))]
+}
+
+const CATS_EN: [(&str, &str); 4] = [
+	("Control codes", "Color <C…>/</C>, codes {11}{…}, {16}, {7}, tags <K>, <E…>, <B>… don't match the original. And a broken line break: \\ without n."),
+	("Not translated", "A scene line is left untranslated completely or partly (English or Japanese text). For the Japanese and English pair, Japanese text is searched in the English files. Tables and interface aren't checked. Identical texts are grouped into one line, the count is in brackets."),
+	("Substitutions", "%d, %s, %.1f… — places where the game inserts a number or a name: the translation doesn't have as many of them as the original. The game will show the wrong thing or crash."),
+	("No translation", "The line exists in the original (English or Japanese) but not in the Russian files — Compare shows «— empty —» on the right. Tables are checked too. A whole file missing — one line per file."),
+];
+
+fn cat_title(c: usize) -> &'static str {
+	if ui_en() { CATS_EN[c].0 } else { checks::CATS[c].0 }
+}
+
+fn cat_desc_ui(c: usize) -> &'static str {
+	if ui_en() {
+		if c == checks::CAT_CODES && crossbell_tool::crossbell::compare::ed7().is_some() {
+			return "Codes don't match the original: {wait}, {color N}, {0x06}, {0x0D}, {item[…]}, {}, faces #…F, voice #…V, #…P, #…W, #…S, icons #…I/#…M. Special signs (♥ ♪ ★ ━ ∴ ※ …) are lost or extra. And broken text: «\\» in the middle of a line, code fragments (x01).";
+		}
+		CATS_EN[c].1
+	} else {
+		checks::cat_desc(c)
+	}
+}
+
+fn sec_ui(ru: &str) -> String {
+	checks::CATS.iter().position(|c| c.0 == ru).map(|c| cat_title(c).to_string()).unwrap_or_else(|| ru.to_string())
+}
+
+fn kind_label(k: usize) -> &'static str {
+	const EN: [&str; 3] = ["dialogue .json", "tables .xlsx", "interface .yaml"];
+	if ui_en() { EN[k] } else { kinds()[k].1 }
+}
+
+fn what_ui(s: &str) -> String {
+	if !ui_en() {
+		return s.to_string();
+	}
+	const MAP: [(&str, &str); 9] = [
+		("\\ без n — диалог дальше не пойдёт", "\\ without n — the dialogue won't continue"),
+		("\\n текстом — вместо переноса в игре будет «\\n»", "\\n as text — the game will show «\\n» instead of a line break"),
+		("«\\» посреди строки — в игре будет виден", "«\\» in the middle of a line — it will be visible in the game"),
+		("обрывок кода (x01…) — вероятно, сломанный {x01}", "code fragment (x01…) — probably a broken {x01}"),
+		("служебное имя изменено — игра его не найдёт", "service name changed — the game won't find it"),
+		("знаки потеряны: ", "signs lost: "),
+		("знаки лишние: ", "extra signs: "),
+		("потеряно: ", "lost: "),
+		("лишнее: ", "extra: "),
+	];
+	let mut t = s.to_string();
+	for (ru, en) in MAP {
+		t = t.replace(ru, en);
+	}
+	if let Some(n) = t.strip_prefix(tr("в русском нет всего файла (", "the whole file is missing in Russian (")).and_then(|x| x.strip_suffix(tr(" строк)", " lines)"))) {
+		t = format!("the whole file is missing in Russian ({n} lines)");
+	}
+	t
 }
 
 /// File type: 0 is .json, 1 .xlsx, 2 .yaml.
@@ -2441,13 +2710,14 @@ impl App {
 	fn page_tabs(&mut self, ui: &mut egui::Ui, x0: f32, y: f32) {
 		let p = self.pal;
 		let mut tx = x0;
-		let n_err = if self.report.is_some() { Some(self.visible_rows().iter().filter(|x| checks::cats()[x.cat].2 == 0).count()) } else { None };
+		let n_err = if self.report.is_some() { Some(self.visible_rows().iter().filter(|x| checks::CATS[x.cat].2 == 0).count()) } else { None };
 		for (i, t) in [tr("Сверка", "Compare"), tr("Проверки", "Checks")].iter().enumerate() {
-			let label = if i == 1 { match n_err { Some(n) if n > 0 => lformat!("Проверки · ошибок {n}", "Checks · {n} errors"), _ => t.to_string() } } else { t.to_string() };
+			let label = if i == 1 { match n_err { Some(n) if n > 0 => trf!("Проверки · ошибок {n}", "Checks · {n} errors"), _ => t.to_string() } } else { t.to_string() };
 			let lw = ui.fonts(|f| f.layout_no_wrap(label.clone(), f_semi(14.0), p.text).size().x);
 			let tw = lw + 28.0 + 22.0;
 			let r = Rect::from_min_size(Pos2::new(tx, y), Vec2::new(tw, 34.0));
 			let resp = ui.interact(r, ui.id().with(("page", i)), Sense::click());
+			resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, self.page == i, *t));
 			if self.page == i {
 				ui.painter().rect_filled(r, 8, p.sel);
 			} else if resp.hovered() {
@@ -2477,8 +2747,8 @@ impl App {
 				let (path, err) = f.what.split_once(": ").unwrap_or(("", f.what.as_str()));
 				let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
 				let line = err.split(" at line ").nth(1).and_then(|x| x.split_whitespace().next()).and_then(|x| x.parse().ok()).unwrap_or(0);
-				let what = if err.contains("escape") { tr("файл не читается: «\\» без n или другой неверный «\\»", "the file can't be read: a '\\' without n or another invalid '\\'").to_string() } else { lformat!("файл не читается: {err}", "the file can't be read: {err}") };
-				let ru = if line > 0 { lformat!("Строка {line} в {name}. Пока ошибка не исправлена, файл не попадёт ни в сверку, ни в игру.", "Line {line} in {name}. Until the error is fixed, the file reaches neither Compare nor the game.") } else { path.to_string() };
+				let what = if err.contains("escape") { tr("файл не читается: «\\» без n или другой неверный «\\»", "file can't be read: «\\» without n or another wrong «\\»").to_string() } else { trf!("файл не читается: {err}", "file can't be read: {err}") };
+				let ru = if line > 0 { trf!("Строка {line} в {name}. Пока ошибка не исправлена, файл не попадёт ни в сверку, ни в игру.", "Line {line} in {name}. Until the error is fixed, the file won't get into Compare or into the game.") } else { path.to_string() };
 				out.push(Row { cat: f.cat, pair: f.pair, count: 1, what, en: String::new(), ru, file: name, files: String::new(), line, kind: kind_of(&f.what), key });
 				continue;
 			}
@@ -2503,7 +2773,7 @@ impl App {
 				groups.insert(format!("{kind}\t{t}"), out.len());
 				out.push(Row { cat: f.cat, pair: f.pair, count: 1, what: String::new(), en: compare::clean(shown, false), ru: compare::clean(&ru, false), file: display_name(pr), files: display_name(pr), line, kind, key: format!("Не переведено\t\t{t}") });
 			} else {
-				out.push(Row { cat: f.cat, pair: f.pair, count: 1, what: f.what.clone(), en: compare::clean(&en, false), ru: compare::clean(&ru, false), file: display_name(pr), files: String::new(), line, kind, key: format!("{}\t{}\t{}", checks::CAT_KEYS[f.cat], pr.file, pr.id) });
+				out.push(Row { cat: f.cat, pair: f.pair, count: 1, what: what_ui(&f.what), en: compare::clean(&en, false), ru: compare::clean(&ru, false), file: display_name(pr), files: String::new(), line, kind, key: format!("{}\t{}\t{}", checks::CATS[f.cat].0, pr.file, pr.id) });
 			}
 		}
 		out
@@ -2517,6 +2787,11 @@ impl App {
 	///
 	/// Строки списка без скрытых — из кэша (пересчёт каждый кадр тормозил на больших проектах).
 	fn visible_rows(&mut self) -> std::rc::Rc<Vec<Row>> {
+		if self.rows_en != ui_en() {
+			self.rows_en = ui_en();
+			self.rows_cache = None;
+			self.rows_all_cache = None;
+		}
 		if self.rows_cache.is_none() {
 			let v = match &self.report {
 				Some(r) => self.rows_for(r),
@@ -2542,7 +2817,7 @@ impl App {
 	/// Сверка пишет только этот файл и только по кнопке.
 	fn export_checks(&mut self, rows: &[Row]) {
 		let start = self.en_dir().display().to_string();
-		let Some(path) = save_file(&start, tr("Выгрузить проверки в Excel", "Export checks to Excel"), tr("Проверки.xlsx", "Checks.xlsx"), tr("Книга Excel", "Excel workbook"), &["xlsx"]) else { return };
+		let Some(path) = save_file(&start, tr("Выгрузить проверки в Excel", "Export the checks to Excel"), tr("Проверки.xlsx", "Checks.xlsx"), tr("Книга Excel", "Excel workbook"), &["xlsx"]) else { return };
 		let kinds = self.kinds;
 		let data = self.data.as_ref();
 		let res = (|| -> Result<usize, rust_xlsxwriter::XlsxError> {
@@ -2556,14 +2831,15 @@ impl App {
 			let line_of = |p: &compare::Pair| p.ru.as_ref().or(p.en.as_ref()).map(|s| s.line).unwrap_or(0);
 			let mut wb = Workbook::new();
 			let mut n = 0;
-			for (c, (title, _, _)) in checks::cats().iter().enumerate() {
+			for c in 0..checks::CATS.len() {
+				let title = &cat_title(c);
 				let items: Vec<&Row> = rows.iter().filter(|x| x.cat == c && kinds[x.kind]).collect();
 				if items.is_empty() {
 					continue;
 				}
 				let ws = wb.add_worksheet();
 				ws.set_name(*title)?;
-				for (k, h) in [tr("Файл", "File"), tr("Строка", "Line"), tr("Что не так", "What's wrong"), tr("Яп, Англ, Рус", "JP, EN, RU"), tr("Яп, Англ, Рус", "JP, EN, RU"), tr("Повторов", "Repeats"), tr("Где ещё", "Also in")].iter().enumerate() {
+				for (k, h) in [tr("Файл", "File"), tr("Строка", "Line"), tr("Что не так", "What's wrong"), tr("Яп, Англ, Рус", "JP, EN, RU"), tr("Яп, Англ, Рус", "JP, EN, RU"), tr("Повторов", "Repeats"), tr("Где ещё", "Where else")].iter().enumerate() {
 					ws.write_string_with_format(0, k as u16, *h, &head)?;
 				}
 				for (k, w) in [22.0, 8.0, 40.0, 60.0, 60.0, 10.0, 40.0].iter().enumerate() {
@@ -2614,8 +2890,8 @@ impl App {
 			Ok(n)
 		})();
 		match res {
-			Ok(n) => self.flash(&lformat!("Выгружено находок: {n}", "Findings exported: {n}")),
-			Err(e) => self.dialog = Dialog::Info(lformat!("Не удалось записать {}:\n{e}\n\nФайл открыт в Excel? Закройте его и повторите.", "Could not write {}:\n{e}\n\nIs the file open in Excel? Close it and try again.", path.display())),
+			Ok(n) => self.flash(&trf!("Выгружено находок: {n}", "Findings exported: {n}")),
+			Err(e) => self.dialog = Dialog::Info(trf!("Не удалось записать {}:\n{e}\n\nФайл открыт в Excel? Закройте его и повторите.", "Could not write {}:\n{e}\n\nIs the file open in Excel? Close it and try again.", path.display())),
 		}
 	}
 
@@ -2644,7 +2920,8 @@ impl App {
 		let file_sel = d.files.keys().position(|k| *k == p.file).map(|n| n + 1).unwrap_or(0);
 		self.rows = (a..b).collect();
 		self.total = b - a;
-		self.found = lformat!("Файл {name}: {} — выделена строка из «Проверок»", "File {name}: {}, the line from Checks is selected", plural(b - a, tr("строка", "line"), tr("строки", "lines"), tr("строк", "lines")));
+		let (n, name) = (b - a, name.clone());
+		self.found = Some(lang_text(move || trf!("Файл {name}: {} — выделена строка из «Проверок»", "File {name}: {} — the line from “Checks” is highlighted", plural(n, tr("строка", "line"), tr("строки", "lines"), tr("строк", "lines")))));
 		self.chip = None;
 		self.searched = true;
 		self.inline = None;
@@ -2660,8 +2937,8 @@ impl App {
 	fn checks_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect) {
 		let p = self.pal;
 		if self.data.is_none() {
-			let msg = if self.loading.is_some() { tr("Загрузка…", "Loading…") } else { tr("Укажите папки и нажмите «Загрузить» — проверки запустятся сами", "Choose the folders and click 'Load': the checks start on their own") };
-			ui.painter().rect(rect, 12, Color32::TRANSPARENT, Stroke::new(1.0, p.div), StrokeKind::Inside);
+			let msg = if self.loading.is_some() { tr("Загрузка…", "Loading…") } else { tr("Укажите папки и нажмите «Загрузить» — проверки запустятся сами", "Set the folders and click “Load” — the checks will start by themselves") };
+			ui.painter().rect(rect, 12, Color32::TRANSPARENT, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
 			ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, f_body(14.0), p.muted);
 			return;
 		}
@@ -2670,12 +2947,12 @@ impl App {
 		}
 		let rows = self.visible_rows();
 		let checked = self.report.as_ref().map(|r| r.checked).unwrap_or(0);
-		let counts: Vec<usize> = (0..checks::cats().len()).map(|c| rows.iter().filter(|x| x.cat == c).count()).collect();
+		let counts: Vec<usize> = (0..checks::CATS.len()).map(|c| rows.iter().filter(|x| x.cat == c).count()).collect();
 		let sev_col = |s: u8| match s { 0 => p.warn, 1 => p.caution, _ => p.accent };
-		let sev_txt = |c: usize| match checks::cats()[c].2 {
-			0 => tr("ошибка — может сломать текст или игру", "error: may break the text or the game"),
-			1 => tr("пропуск — одинаковые тексты одной строкой", "gap: identical texts on one line"),
-			_ => tr("проверить — бывает и верно", "check: may also be correct"),
+		let sev_txt = |c: usize| match checks::CATS[c].2 {
+			0 => tr("ошибка — может сломать текст или игру", "error — may break the text or the game"),
+			1 => tr("пропуск — одинаковые тексты одной строкой", "skip — identical texts in one line"),
+			_ => tr("проверить — бывает и верно", "check — may be correct"),
 		};
 
 		let lw = 340.0;
@@ -2686,7 +2963,7 @@ impl App {
 			ui.painter().text(Pos2::new(left.min.x, y + 14.0), Align2::LEFT_CENTER, m, f_body(12.0), p.ok_strong);
 			ctx.request_repaint_after(std::time::Duration::from_millis(150));
 		} else {
-			ui.painter().galley(Pos2::new(left.min.x, y + 8.0), ui.fonts(|f| f.layout_job(caps_job(&lformat!("Проверено: {}", "Checked: {}", plural(checked, tr("реплика", "line"), tr("реплики", "lines"), tr("реплик", "lines"))), p.muted))), p.muted);
+			ui.painter().galley(Pos2::new(left.min.x, y + 8.0), ui.fonts(|f| f.layout_job(caps_job(&trf!("Проверено: {}", "Checked: {}", plural(checked, tr("реплика", "line"), tr("реплики", "lines"), tr("реплик", "lines"))), p.muted))), p.muted);
 		}
 		{
 			let br = Rect::from_min_size(Pos2::new(left.max.x - 150.0, y), Vec2::new(150.0, 30.0));
@@ -2699,11 +2976,12 @@ impl App {
 			}
 		}
 		y += 40.0;
-		for (c, (title, _, sev)) in checks::cats().iter().enumerate() {
+		for (c, (_, _, sev)) in checks::CATS.iter().enumerate() {
+			let title = &cat_title(c);
 			let r =Rect::from_min_size(Pos2::new(left.min.x, y), Vec2::new(lw, 50.0));
 			let resp = ui.interact(r, ui.id().with(("cat", c)), Sense::click());
 			let on = self.cat == c;
-			ui.painter().rect(r, 10, if on { p.sel } else if resp.hovered() { p.div2 } else { Color32::TRANSPARENT }, Stroke::new(1.0, if on { p.accent } else { p.div }), StrokeKind::Inside);
+			ui.painter().rect(r, 10, if on { p.sel } else if resp.hovered() { p.div2 } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if on { p.accent } else { p.div }), StrokeKind::Inside);
 			let col = sev_col(*sev);
 			ui.painter().circle_filled(Pos2::new(r.min.x + 17.0, r.center().y), 5.0, col);
 			ui.painter().text(Pos2::new(r.min.x + 32.0, r.min.y + 16.0), Align2::LEFT_CENTER, *title, f_semi(14.0), p.text);
@@ -2718,9 +2996,9 @@ impl App {
 		{
 			let r = Rect::from_min_size(Pos2::new(left.min.x, y + 4.0), Vec2::new(lw, 40.0));
 			let resp = ui.interact(r, ui.id().with("hidden_btn"), Sense::click());
-			let st = Stroke::new(1.0, if resp.hovered() { p.accent } else { p.div });
+			let st = Stroke::new(1.0_f32, if resp.hovered() { p.accent } else { p.div });
 			ui.painter().extend(egui::Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], st, 6.0, 4.0));
-			ui.painter().text(Pos2::new(r.min.x + 14.0, r.center().y), Align2::LEFT_CENTER, tr("Скрытые — «Не ошибка»", "Hidden: 'Not an error'"), f_body(13.5), p.text);
+			ui.painter().text(Pos2::new(r.min.x + 14.0, r.center().y), Align2::LEFT_CENTER, tr("Скрытые — «Не ошибка»", "Hidden — “Not an error”"), f_body(13.5), p.text);
 			ui.painter().text(Pos2::new(r.max.x - 14.0, r.center().y), Align2::RIGHT_CENTER, group(self.ignored.len()), f_body(13.5), p.muted);
 			if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
 				self.hidden_open = true;
@@ -2730,14 +3008,14 @@ impl App {
 		{
 			let br = Rect::from_min_size(Pos2::new(left.min.x, y), Vec2::new(lw, 30.0));
 			let mut bu = ui.new_child(egui::UiBuilder::new().max_rect(br));
-			if small_button(&mut bu, &p, tr("Выгрузить в Excel", "Export to Excel"), Some("sheet"), 30.0, !rows.is_empty(), p.text).on_hover_text(tr("Находки всех разделов (без скрытых) — в файл .xlsx, по листу на раздел", "Findings of all sections (except hidden) into an .xlsx file, one sheet per section")).clicked() {
+			if small_button(&mut bu, &p, tr("Выгрузить в Excel", "Export to Excel"), Some("sheet"), 30.0, !rows.is_empty(), p.text).on_hover_text(tr("Находки всех разделов (без скрытых) — в файл .xlsx, по листу на раздел", "Findings of all sections (without hidden ones) — to an .xlsx file, one sheet per section")).clicked() {
 				self.export_checks(&rows);
 			}
 			y += 40.0;
 		}
 		{
 			let mut job = egui::text::LayoutJob::single_section(
-				tr("Нажмите колёсико мыши в списке и ведите мышь вверх или вниз — список поедет сам. Ещё нажатие — стоп.", "Press the mouse wheel in the list and move the mouse up or down: the list scrolls by itself. Press again to stop.").to_string(),
+				tr("Нажмите колёсико мыши в списке и ведите мышь вверх или вниз — список поедет сам. Ещё нажатие — стоп.", "Press the mouse wheel in the list and move the mouse up or down — the list scrolls by itself. Press again to stop.").to_string(),
 				egui::TextFormat { font_id: f_body(12.0), color: p.muted, line_height: Some(18.0), ..Default::default() },
 			);
 			job.wrap.max_width = lw;
@@ -2746,9 +3024,9 @@ impl App {
 		}
 
 		let right = Rect::from_min_max(Pos2::new(rect.min.x + lw + 18.0, rect.min.y), rect.max);
-		ui.painter().rect(right, 12, Color32::TRANSPARENT, Stroke::new(1.0, p.div), StrokeKind::Inside);
-		let (title, _, _) = checks::cats()[self.cat];
-		let desc = checks::cat_desc(self.cat);
+		ui.painter().rect(right, 12, Color32::TRANSPARENT, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
+		let title = cat_title(self.cat);
+		let desc = cat_desc_ui(self.cat);
 		let hx = right.min.x + 18.0;
 		ui.painter().text(Pos2::new(hx, right.min.y + 22.0), Align2::LEFT_CENTER, format!("{title} · {}", group(counts[self.cat])), f_semi(16.0), p.text);
 		{
@@ -2760,14 +3038,15 @@ impl App {
 			let cy = right.min.y + 62.0;
 			ui.painter().text(Pos2::new(hx, cy + 15.0), Align2::LEFT_CENTER, tr("Показывать:", "Show:"), f_body(13.0), p.muted);
 			let mut cx = hx + ui.fonts(|f| f.layout_no_wrap(tr("Показывать:", "Show:").into(), f_body(13.0), p.muted).size().x) + 10.0;
-			for (k, (_, label)) in kinds().iter().enumerate().take(2) {
+			for k in 0..2 {
+				let label = kind_label(k);
 				let n = rows.iter().filter(|x| x.cat == self.cat && x.kind == k).count();
 				let text = format!("{label}  {}", group(n));
 				let tw = ui.fonts(|f| f.layout_no_wrap(text.clone(), f_body(13.0), p.text).size().x) + 46.0;
 				let r = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(tw, 30.0));
 				let resp = ui.interact(r, ui.id().with(("kind", k)), Sense::click());
 				let on = self.kinds[k];
-				ui.painter().rect(r, 15, if on { p.sel } else if resp.hovered() { p.div2 } else { Color32::TRANSPARENT }, Stroke::new(1.0, if on { p.accent } else { p.div }), StrokeKind::Inside);
+				ui.painter().rect(r, 15, if on { p.sel } else if resp.hovered() { p.div2 } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if on { p.accent } else { p.div }), StrokeKind::Inside);
 				let b = Rect::from_center_size(Pos2::new(r.min.x + 19.0, r.center().y), Vec2::splat(14.0));
 				tick_mark(ui.painter(), b, if on { 2 } else { 0 });
 				ui.painter().text(Pos2::new(r.min.x + 34.0, r.center().y), Align2::LEFT_CENTER, text, f_body(13.0), if on { p.text } else { p.muted });
@@ -2778,7 +3057,7 @@ impl App {
 			}
 		}
 		let body = Rect::from_min_max(Pos2::new(right.min.x + 1.0, right.min.y + 104.0), Pos2::new(right.max.x - 1.0, right.max.y - 1.0));
-		ui.painter().line_segment([Pos2::new(right.min.x + 1.0, body.min.y - 1.0), Pos2::new(right.max.x - 1.0, body.min.y - 1.0)], Stroke::new(1.0, p.div));
+		ui.painter().line_segment([Pos2::new(right.min.x + 1.0, body.min.y - 1.0), Pos2::new(right.max.x - 1.0, body.min.y - 1.0)], Stroke::new(1.0_f32, p.div));
 		let list_rect = Rect::from_min_max(Pos2::new(body.min.x + 10.0, body.min.y + 4.0), Pos2::new(body.max.x - BAR_W - 2.0, body.max.y - 4.0));
 		let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
 		child.set_clip_rect(list_rect.expand2(Vec2::new(0.0, 4.0)));
@@ -2841,26 +3120,26 @@ impl App {
 						let wr = Rect::from_min_size(Pos2::new(tx, rr.min.y + 8.0), Vec2::new((g.size().x + 14.0).min(tw - 140.0), 20.0));
 						ui.painter().rect_filled(wr, 4, p.warn.gamma_multiply(0.16));
 						paint_text_clipped(ui, wr.shrink2(Vec2::new(7.0, 0.0)), w, f_mono(12.0), p.warn, Align2::LEFT_CENTER);
-						ui.painter().text(Pos2::new(wr.max.x + 10.0, wr.center().y), Align2::LEFT_CENTER, lformat!("{} реплик", "{} lines", group(v.len())), f_semi(14.0), p.warn);
+						ui.painter().text(Pos2::new(wr.max.x + 10.0, wr.center().y), Align2::LEFT_CENTER, plural(v.len(), tr("реплика", "line"), tr("реплики", "lines"), tr("реплик", "lines")), f_semi(14.0), p.warn);
 						let mut files: Vec<&str> = Vec::new();
 						for r in v {
 							if !files.contains(&r.file.as_str()) {
 								files.push(r.file.as_str());
 							}
 						}
-						let more = if files.len() > 4 { lformat!(" и ещё {} файлов", " and {} more files", files.len() - 4) } else { String::new() };
+						let more = if files.len() > 4 { trf!(" и ещё {} файлов", " and {} more files", files.len() - 4) } else { String::new() };
 						let wh = format!("{}{more}", files.iter().take(4).copied().collect::<Vec<_>>().join(", "));
 						paint_text_clipped(ui, Rect::from_min_size(Pos2::new(tx, rr.min.y + 32.0), Vec2::new(tw, 18.0)), &wh, f_body(12.0), p.muted, Align2::LEFT_CENTER);
-						paint_text_clipped(ui, Rect::from_min_size(Pos2::new(tx, rr.min.y + 54.0), Vec2::new(tw, 18.0)), &lformat!("например: {}", "for example: {}", v[0].ru.trim()), f_body(12.5), p.text, Align2::LEFT_CENTER);
+						paint_text_clipped(ui, Rect::from_min_size(Pos2::new(tx, rr.min.y + 54.0), Vec2::new(tw, 18.0)), &trf!("например: {}", "e.g.: {}", v[0].ru.trim()), f_body(12.5), p.text, Align2::LEFT_CENTER);
 						let mut bu = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(rr.max.x - 140.0, rr.min.y + 6.0), Pos2::new(rr.max.x - 4.0, rr.max.y - 6.0))).layout(egui::Layout::top_down(egui::Align::Max)));
 						bu.spacing_mut().item_spacing.y = 6.0;
 						if small_button(&mut bu, &p, if open { tr("Свернуть", "Collapse") } else { tr("Показать все", "Show all") }, Some(if open { "chevron-up" } else { "chevron-down" }), 28.0, true, p.accent).clicked() || resp.clicked() {
 							act_group = Some(w.to_string());
 						}
-						if small_button(&mut bu, &p, tr("Не ошибка · все", "Not an error · all"), Some("eye-off"), 26.0, true, p.muted).on_hover_text(tr("Убрать из списка все реплики группы (вернуть — «Скрытые»)", "Remove all the group's lines from the list (restore them in 'Hidden')")).clicked() {
+						if small_button(&mut bu, &p, tr("Не ошибка · все", "Not an error · all"), Some("eye-off"), 26.0, true, p.muted).on_hover_text(tr("Убрать из списка все реплики группы (вернуть — «Скрытые»)", "Remove all lines of the group from the list (to bring them back — “Hidden”)")).clicked() {
 							act_hide.extend(v.iter().map(|r| r.key.clone()));
 						}
-						ui.painter().line_segment([Pos2::new(rr.min.x, rr.max.y), Pos2::new(rr.max.x, rr.max.y)], Stroke::new(1.0, p.div2));
+						ui.painter().line_segment([Pos2::new(rr.min.x, rr.max.y), Pos2::new(rr.max.x, rr.max.y)], Stroke::new(1.0_f32, p.div2));
 						continue;
 					}
 					Ent::One(r, true) => {
@@ -2881,7 +3160,7 @@ impl App {
 					let tg = ui.fonts(|f| f.layout_no_wrap(t.clone(), f_mono(13.5), p.text).size().x).min(tw - cw - 20.0);
 					paint_text_clipped(ui, Rect::from_min_size(Pos2::new(tx, rr.min.y + 10.0), Vec2::new(tg, 20.0)), &t, f_mono(13.5), p.text, Align2::LEFT_CENTER);
 					ui.painter().text(Pos2::new(tx + tg, rr.min.y + 20.0), Align2::LEFT_CENTER, cnt, f_semi(14.0), p.caution);
-					let wh = if it.count == 1 { lformat!("{} · строка {}", "{} · line {}", it.file, it.line) } else { it.files.clone() };
+					let wh = if it.count == 1 { trf!("{} · строка {}", "{} · line {}", it.file, it.line) } else { it.files.clone() };
 					paint_text_clipped(ui, Rect::from_min_size(Pos2::new(tx, rr.min.y + 34.0), Vec2::new(tw - 8.0, 18.0)), &wh, f_body(12.0), p.muted, Align2::LEFT_CENTER);
 				} else {
 					let fx = rr.min.x + 8.0;
@@ -2889,7 +3168,7 @@ impl App {
 						ui.painter().text(Pos2::new(fx, rr.min.y + 16.0), Align2::LEFT_CENTER, tr("файл", "file"), f_mono(12.5), p.text);
 					} else {
 						paint_text_clipped(ui, Rect::from_min_size(Pos2::new(fx, rr.min.y + 7.0), Vec2::new(116.0, 18.0)), &it.file, f_mono(12.5), p.text, Align2::LEFT_CENTER);
-						ui.painter().text(Pos2::new(fx, rr.min.y + 34.0), Align2::LEFT_CENTER, lformat!("строка {}", "line {}", it.line), f_body(11.5), p.muted);
+						ui.painter().text(Pos2::new(fx, rr.min.y + 34.0), Align2::LEFT_CENTER, trf!("строка {}", "line {}", it.line), f_body(11.5), p.muted);
 					}
 					let tx = rr.min.x + 130.0;
 					let tw2 = tw - 130.0;
@@ -2919,10 +3198,10 @@ impl App {
 				if it.pair != checks::NO_PAIR && resp.secondary_clicked() {
 					act_menu = resp.interact_pointer_pos().map(|pp| (it.pair, pp));
 				}
-				if small_button(&mut bu, &p, tr("Не ошибка", "Not an error"), Some("eye-off"), 26.0, true, p.muted).on_hover_text(tr("Убрать из списка (вернуть — «Скрытые»)", "Remove from the list (restore it in 'Hidden')")).clicked() {
+				if small_button(&mut bu, &p, tr("Не ошибка", "Not an error"), Some("eye-off"), 26.0, true, p.muted).on_hover_text(tr("Убрать из списка (вернуть — «Скрытые»)", "Remove from the list (to bring it back — “Hidden”)")).clicked() {
 					act_hide.push(it.key.clone());
 				}
-				ui.painter().line_segment([Pos2::new(rr.min.x, rr.max.y), Pos2::new(rr.max.x, rr.max.y)], Stroke::new(1.0, p.div2));
+				ui.painter().line_segment([Pos2::new(rr.min.x, rr.max.y), Pos2::new(rr.max.x, rr.max.y)], Stroke::new(1.0_f32, p.div2));
 			}
 		});
 		if auto_v != 0.0 {
@@ -2954,7 +3233,9 @@ impl App {
 		if !act_hide.is_empty() {
 			self.ignored.extend(act_hide);
 			self.rows_cache = None;
-			write_set(&ign_file(), tr("скрытые кнопкой «Не ошибка» (раздел, файл, строка)", "hidden with the 'Not an error' button (section, file, line)"), &self.ignored);
+			if let Err(e) = write_set(&ign_file(), tr("скрытые кнопкой «Не ошибка» (раздел, файл, строка)", "hidden with the “Not an error” button (section, file, line)"), &self.ignored) {
+				self.flash(&trf!("✖ Список «Не ошибка» не записан — после перезапуска строки вернутся. {e}", "✖ The “Not an error” list was not saved — after a restart the lines will come back. {e}"));
+			}
 		}
 		if self.hidden_open {
 			self.hidden_window(ctx, &all_rows);
@@ -2995,11 +3276,11 @@ impl App {
 			let _ = ui.allocate_exact_size(rect.size(), Sense::hover());
 			let painter = ui.painter().clone();
 			painter.add(egui::epaint::Shadow { offset: [0, 14], blur: 40, spread: 0, color: Color32::from_black_alpha(70) }.as_shape(rect, 14));
-			painter.rect(rect, 14, p.bg, Stroke::new(1.0, p.div), StrokeKind::Inside);
+			painter.rect(rect, 14, p.bg, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
 			let x0 = rect.min.x + 22.0;
 			let iw = rect.width() - 44.0;
 			painter.text(Pos2::new(x0, rect.min.y + 26.0), Align2::LEFT_CENTER, tr("Значки в тексте", "Icons in the text"), f_semi(18.0), p.text);
-			painter.text(Pos2::new(x0, rect.min.y + 50.0), Align2::LEFT_CENTER, tr("Коды #…I и #…M показываются картинками из текстур игры — только здесь, в Сверке (английский и русский столбцы). В файлы перевода ничего не пишется.", "#…I and #…M codes are shown as images from the game's textures, only here in Compare (English and Russian columns). Nothing is written to the translation files."), f_body(12.5), p.muted);
+			painter.text(Pos2::new(x0, rect.min.y + 50.0), Align2::LEFT_CENTER, tr("Коды #…I и #…M показываются картинками из текстур игры — только здесь, в Сверке (английский и русский столбцы). В файлы перевода ничего не пишется.", "#…I and #…M codes are shown as pictures from the game textures — only here, in Compare (the English and Russian columns). Nothing is written to the translation files."), f_body(12.5), p.muted);
 			let mut y = rect.min.y + 70.0;
 			{
 				let mut r = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(x0, y), Vec2::new(iw, 30.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -3010,7 +3291,7 @@ impl App {
 				}
 				r.add_space(24.0);
 				let mut faces = self.show_faces;
-				if checkbox(&mut r, &p, &mut faces, tr("Показывать портреты в тексте", "Show portraits in the text"), 16.0, f_body(13.5)).on_hover_text(tr("Портрет говорящего в столбце «Файл»", "The speaker's portrait in the File column")).changed() {
+				if checkbox(&mut r, &p, &mut faces, tr("Показывать портреты в тексте", "Show portraits in the text"), 16.0, f_body(13.5)).on_hover_text(tr("Портрет говорящего в столбце «Файл»", "Speaker portrait in the “File” column")).changed() {
 					self.show_faces = faces;
 					changed = true;
 				}
@@ -3028,16 +3309,16 @@ impl App {
 					let resp = ui.interact(r, egui::Id::new(("btn_game", gi)), Sense::click());
 					let sel = self.btn.game_dir.trim() == *key;
 					let fill = if sel { p.sel } else if resp.hovered() { p.div2 } else { p.bg };
-					painter.rect(r, 10, fill, Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { p.accent_strong } else { p.div }), StrokeKind::Inside);
+					painter.rect(r, 10, fill, Stroke::new(if sel { 2.0 } else { 1.0_f32 }, if sel { p.accent_strong } else { p.div }), StrokeKind::Inside);
 					let c = Pos2::new(r.min.x + 22.0, r.min.y + 19.0);
 					if sel {
 						painter.circle_filled(c, 7.0, p.accent_strong);
 						painter.circle_filled(c, 3.0, p.bg);
 					} else {
-						painter.circle_stroke(c, 6.5, Stroke::new(1.5, p.muted));
+						painter.circle_stroke(c, 6.5, Stroke::new(1.5_f32, p.muted));
 					}
 					painter.text(Pos2::new(r.min.x + 38.0, r.min.y + 19.0), Align2::LEFT_CENTER, *name, f_semi(15.0), p.text);
-					painter.text(Pos2::new(r.min.x + 38.0, r.min.y + 39.0), Align2::LEFT_CENTER, lformat!("значки и кнопки из {name}", "icons and buttons from {name}"), f_body(12.0), p.muted);
+					painter.text(Pos2::new(r.min.x + 38.0, r.min.y + 39.0), Align2::LEFT_CENTER, trf!("значки и кнопки из {name}", "icons and buttons from {name}"), f_body(12.0), p.muted);
 					if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !sel {
 						self.btn.game_dir = key.to_string();
 						changed = true;
@@ -3053,7 +3334,7 @@ impl App {
 				r.label(egui::RichText::new(tr("Устройство", "Device")).font(f_body(13.0)).color(p.muted));
 				r.add_space(10.0);
 				let mut dev = self.btn.device;
-				let tips = ["", "", "", tr("набор с кнопкой «•••»", "the set with the '•••' button"), tr("кнопки DualSense (buttons_ps5)", "DualSense buttons (buttons_ps5)"), tr("клавиши и мышь назначаются отдельно от геймпада", "keys and mouse are assigned separately from the gamepad")];
+				let tips = ["", "", "", tr("набор с кнопкой «•••»", "set with the “•••” button"), tr("кнопки DualSense (buttons_ps5)", "DualSense buttons (buttons_ps5)"), tr("клавиши и мышь назначаются отдельно от геймпада", "keys and mouse are assigned separately from the gamepad")];
 				if segmented(&mut r, &p, "btn_dev", &DEVICES, &mut dev, None, 30.0, 7, f_body(13.0), &tips) {
 					self.btn.device = dev;
 					self.btn.changed();
@@ -3061,11 +3342,11 @@ impl App {
 				}
 			}
 			y += 42.0;
-			painter.text(Pos2::new(x0, y + 8.0), Align2::LEFT_CENTER, lformat!("Значков c_icon1 и предметов в тексте: {} — показываются сами. Ниже кнопки (#160I и выше): взяты с экрана настроек игры, остальные назначьте.", "c_icon1 and item icons in the text: {}, shown on their own. Buttons below (#160I and up): taken from the game's settings screen, assign the rest.", n_atlas), f_body(12.5), p.text);
+			painter.text(Pos2::new(x0, y + 8.0), Align2::LEFT_CENTER, trf!("Значков c_icon1 и предметов в тексте: {} — показываются сами. Ниже кнопки (#160I и выше): взяты с экрана настроек игры, остальные назначьте.", "c_icon1 and item icons in the text: {} — shown automatically. Below are buttons (#160I and up): taken from the game settings screen, assign the rest.", n_atlas), f_body(12.5), p.text);
 			y += 24.0;
 			let pal_h = 150.0;
 			let list_rect = Rect::from_min_max(Pos2::new(rect.min.x + 12.0, y), Pos2::new(rect.max.x - 12.0, rect.max.y - 62.0 - pal_h));
-			painter.line_segment([Pos2::new(rect.min.x + 1.0, y), Pos2::new(rect.max.x - 1.0, y)], Stroke::new(1.0, p.div));
+			painter.line_segment([Pos2::new(rect.min.x + 1.0, y), Pos2::new(rect.max.x - 1.0, y)], Stroke::new(1.0_f32, p.div));
 			let mut c = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
 			c.set_clip_rect(list_rect);
 			let row_h = 40.0;
@@ -3080,7 +3361,7 @@ impl App {
 						ui.painter().rect_filled(rr, 6, p.div2);
 					}
 					ui.painter().text(Pos2::new(rr.min.x + 10.0, rr.center().y), Align2::LEFT_CENTER, kb::code_label(*n), f_mono(13.0), p.text);
-					ui.painter().text(Pos2::new(rr.min.x + 90.0, rr.center().y), Align2::LEFT_CENTER, lformat!("{cnt} раз", "{cnt}×"), f_body(12.0), p.muted);
+					ui.painter().text(Pos2::new(rr.min.x + 90.0, rr.center().y), Align2::LEFT_CENTER, trf!("{cnt} раз", "{cnt} times"), f_body(12.0), p.muted);
 					let hint = kb::action_name(*n).unwrap_or("");
 					paint_text_clipped(ui, Rect::from_min_size(Pos2::new(rr.min.x + 160.0, rr.min.y + 2.0), Vec2::new(rr.width() - 360.0, 16.0)), hint, f_semi(12.0), p.accent_strong, Align2::LEFT_CENTER);
 					paint_text_clipped(ui, Rect::from_min_size(Pos2::new(rr.min.x + 160.0, rr.min.y + 19.0), Vec2::new(rr.width() - 360.0, 18.0)), ex, f_body(12.0), p.text, Align2::LEFT_CENTER);
@@ -3090,13 +3371,13 @@ impl App {
 							let ih = 26.0;
 							ui.painter().image(tex.id(), Rect::from_min_size(Pos2::new(ar.max.x - 110.0 - ih * asp, ar.center().y - ih / 2.0), Vec2::new(ih * asp, ih)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
 							ui.painter().text(Pos2::new(ar.max.x - 100.0, ar.center().y - 7.0), Align2::LEFT_CENTER, l, f_body(12.5), p.text);
-							ui.painter().text(Pos2::new(ar.max.x - 100.0, ar.center().y + 8.0), Align2::LEFT_CENTER, if self.btn.is_custom(*n) { tr("назначено вами", "assigned by you") } else { tr("из файлов игры", "from the game's files") }, f_body(10.5), p.muted);
+							ui.painter().text(Pos2::new(ar.max.x - 100.0, ar.center().y + 8.0), Align2::LEFT_CENTER, if self.btn.is_custom(*n) { tr("назначено вами", "assigned by you") } else { tr("из файлов игры", "from the game files") }, f_body(10.5), p.muted);
 						}
 						(Some(l), None) => {
 							ui.painter().text(Pos2::new(ar.max.x - 100.0, ar.center().y), Align2::LEFT_CENTER, l, f_body(12.5), p.text);
 						}
 						_ => {
-							ui.painter().rect(Rect::from_min_size(Pos2::new(ar.max.x - 110.0, ar.min.y + 2.0), Vec2::new(106.0, ar.height() - 4.0)), 6, Color32::TRANSPARENT, Stroke::new(1.0, p.div), StrokeKind::Inside);
+							ui.painter().rect(Rect::from_min_size(Pos2::new(ar.max.x - 110.0, ar.min.y + 2.0), Vec2::new(106.0, ar.height() - 4.0)), 6, Color32::TRANSPARENT, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
 							ui.painter().text(Pos2::new(ar.max.x - 57.0, ar.center().y), Align2::CENTER_CENTER, tr("не назначено", "not assigned"), f_body(12.0), p.muted);
 						}
 					}
@@ -3109,20 +3390,20 @@ impl App {
 				self.btn_sel = Some(n);
 			}
 			if actions.is_empty() {
-				painter.text(list_rect.center(), Align2::CENTER_CENTER, if self.data.is_some() { tr("В русском тексте нет кнопок #160I+", "The Russian text has no #160I+ buttons") } else { tr("Загрузите файлы — тогда здесь появятся коды из текста", "Load the files and the text's codes will appear here") }, f_body(13.0), p.muted);
+				painter.text(list_rect.center(), Align2::CENTER_CENTER, if self.data.is_some() { tr("В русском тексте нет кнопок #160I+", "The Russian text has no #160I+ buttons") } else { tr("Загрузите файлы — тогда здесь появятся коды из текста", "Load the files — then the codes from the text will appear here") }, f_body(13.0), p.muted);
 			}
 			let py = rect.max.y - 58.0 - pal_h;
-			painter.line_segment([Pos2::new(rect.min.x + 1.0, py), Pos2::new(rect.max.x - 1.0, py)], Stroke::new(1.0, p.div));
+			painter.line_segment([Pos2::new(rect.min.x + 1.0, py), Pos2::new(rect.max.x - 1.0, py)], Stroke::new(1.0_f32, p.div));
 			let sel = self.btn_sel;
 			let title = match sel {
-				Some(n) => lformat!("Кнопка для {} — {}", "Button for {}: {}", kb::code_label(n), DEVICES[self.btn.device]),
+				Some(n) => trf!("Кнопка для {} — {}", "Button for {} — {}", kb::code_label(n), DEVICES[self.btn.device]),
 				None => tr("Выберите код в списке", "Choose a code in the list").into(),
 			};
 			painter.galley(Pos2::new(x0, py + 8.0), ui.fonts(|f| f.layout_job(caps_job(&title, p.muted))), p.muted);
 			if self.btn.device < 5 {
-				painter.text(Pos2::new(rect.max.x - 22.0, py + 14.0), Align2::RIGHT_CENTER, tr("Ctrl+клик — комбинация (L2+R2) · кнопка по месту — на других геймпадах своя", "Ctrl+click: a combination (L2+R2) · a button by position differs on other gamepads"), f_body(11.5), p.muted);
+				painter.text(Pos2::new(rect.max.x - 22.0, py + 14.0), Align2::RIGHT_CENTER, tr("Ctrl+клик — комбинация (L2+R2) · кнопка по месту — на других геймпадах своя", "Ctrl+click — combination (L2+R2) · position-based button — other gamepads have their own"), f_body(11.5), p.muted);
 			} else {
-				painter.text(Pos2::new(rect.max.x - 22.0, py + 14.0), Align2::RIGHT_CENTER, tr("Ctrl+клик — комбинация клавиш", "Ctrl+click: a key combination"), f_body(11.5), p.muted);
+				painter.text(Pos2::new(rect.max.x - 22.0, py + 14.0), Align2::RIGHT_CENTER, tr("Ctrl+клик — комбинация клавиш", "Ctrl+click — key combination"), f_body(11.5), p.muted);
 			}
 			let items: Vec<(String, String)> = if self.btn.device < 5 { pad_table().iter().map(|x| (format!("p:{}:{}", self.btn.device, x.0), x.0.to_string())).collect() } else { kb::keys().into_iter().map(|k| (format!("k:{}", k.0), k.0)).collect() };
 			let pr = Rect::from_min_max(Pos2::new(x0 - 6.0, py + 26.0), Pos2::new(rect.max.x - 16.0, py + pal_h));
@@ -3137,7 +3418,7 @@ impl App {
 						let (r, resp) = ui.allocate_exact_size(Vec2::new(cw, if self.btn.device < 5 { 56.0 } else { 46.0 }), Sense::click());
 						let cur = sel.and_then(|n| if self.btn.device < 5 { self.btn.pad_of(n) } else { self.btn.kb_of(n) }).map(|c| kb::split_combo(&c).contains(val)).unwrap_or(false);
 						if cur {
-							ui.painter().rect(r, 7, p.sel, Stroke::new(1.0, p.accent), StrokeKind::Inside);
+							ui.painter().rect(r, 7, p.sel, Stroke::new(1.0_f32, p.accent), StrokeKind::Inside);
 						} else if resp.hovered() {
 							ui.painter().rect_filled(r, 7, p.div2);
 						}
@@ -3150,7 +3431,7 @@ impl App {
 							ui.painter().text(Pos2::new(r.center().x, r.min.y + 18.0), Align2::CENTER_CENTER, val, f_body(12.0), p.text);
 						}
 						if self.btn.device < 5 {
-							let lab = pad_table().iter().find(|x| x.0 == val).map(|x| x.1).unwrap_or("");
+							let lab = pad_table().iter().find(|x| x.0 == val).map(|x| trc(x.1)).unwrap_or("");
 							paint_text_clipped(ui, Rect::from_min_size(Pos2::new(r.min.x, r.max.y - 16.0), Vec2::new(cw, 14.0)), lab, f_body(10.5), p.muted, Align2::CENTER_CENTER);
 						}
 						let resp = resp.on_hover_text(val.as_str());
@@ -3192,7 +3473,7 @@ impl App {
 				close = true;
 			}
 			let can_clear = sel.map(|n| if self.btn.device < 5 { self.btn.pad.contains_key(&n) } else { self.btn.kb.contains_key(&n) }).unwrap_or(false);
-			if small_button(&mut fu, &p, tr("Убрать своё назначение", "Remove my assignment"), Some("eraser"), 34.0, can_clear, p.text).clicked()
+			if small_button(&mut fu, &p, tr("Убрать своё назначение", "Remove your assignment"), Some("eraser"), 34.0, can_clear, p.text).clicked()
 				&& let Some(n) = sel {
 					if self.btn.device < 5 {
 						self.btn.pad.remove(&n);
@@ -3204,7 +3485,7 @@ impl App {
 					changed = true;
 				}
 			let mut lu = ui.new_child(egui::UiBuilder::new().max_rect(fr).layout(egui::Layout::left_to_right(egui::Align::Center)));
-			lu.label(egui::RichText::new(lformat!("Назначения хранятся в {} рядом с программой.", "Assignments are stored in {} next to the program.", kb::map_file())).font(f_body(11.5)).color(p.muted));
+			lu.label(egui::RichText::new(trf!("Назначения хранятся в {} рядом с программой.", "Assignments are stored in {} next to the program.", kb::map_file())).font(f_body(11.5)).color(p.muted));
 		});
 		if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
 			close = true;
@@ -3228,8 +3509,8 @@ impl App {
 		let mut seen = HashSet::new();
 		for r in all {
 			if self.ignored.contains(&r.key) && seen.insert(r.key.clone()) {
-				let sec = checks::cats()[r.cat].0.to_string();
-				let wh = if r.pair == checks::NO_PAIR { tr("файл", "file").to_string() } else if r.cat == checks::CAT_UNTR && r.count > 1 { format!("{} ({})", r.files, group(r.count)) } else { lformat!("{} · строка {}", "{} · line {}", r.file, r.line) };
+				let sec = cat_title(r.cat).to_string();
+				let wh = if r.pair == checks::NO_PAIR { tr("файл", "file").to_string() } else if r.cat == checks::CAT_UNTR && r.count > 1 { format!("{} ({})", r.files, group(r.count)) } else { trf!("{} · строка {}", "{} · line {}", r.file, r.line) };
 				let t = if r.cat == checks::CAT_UNTR { r.en.clone() } else { r.ru.clone() };
 				list.push((r.key.clone(), sec, wh, t));
 			}
@@ -3237,10 +3518,10 @@ impl App {
 		for k in &self.ignored {
 			if !seen.contains(k) {
 				let mut it = k.split('\t');
-				let sec = it.next().unwrap_or("").to_string();
+				let sec = sec_ui(it.next().unwrap_or(""));
 				let f = it.next().unwrap_or("").to_string();
 				let rest = it.next().unwrap_or("").to_string();
-				list.push((k.clone(), sec, if f.is_empty() { "—".into() } else { f }, lformat!("{rest} (сейчас не найдено)", "{rest} (not found now)")));
+				list.push((k.clone(), sec, if f.is_empty() { "—".into() } else { f }, trf!("{rest} (сейчас не найдено)", "{rest} (not found now)")));
 			}
 		}
 		list.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)));
@@ -3260,11 +3541,11 @@ impl App {
 			let _ = ui.allocate_exact_size(rect.size(), Sense::hover());
 			let painter = ui.painter().clone();
 			painter.add(egui::epaint::Shadow { offset: [0, 14], blur: 40, spread: 0, color: Color32::from_black_alpha(70) }.as_shape(rect, 14));
-			painter.rect(rect, 14, p.bg, Stroke::new(1.0, p.div), StrokeKind::Inside);
-			painter.text(Pos2::new(rect.min.x + 22.0, rect.min.y + 26.0), Align2::LEFT_CENTER, lformat!("Скрытые — отмечены «Не ошибка» · {}", "Hidden: marked 'Not an error' · {}", group(list.len())), f_semi(18.0), p.text);
-			painter.text(Pos2::new(rect.min.x + 22.0, rect.min.y + 50.0), Align2::LEFT_CENTER, tr("«Вернуть» — строка снова появится в своём разделе.", "'Restore' puts the line back in its section."), f_body(13.0), p.muted);
+			painter.rect(rect, 14, p.bg, Stroke::new(1.0_f32, p.div), StrokeKind::Inside);
+			painter.text(Pos2::new(rect.min.x + 22.0, rect.min.y + 26.0), Align2::LEFT_CENTER, trf!("Скрытые — отмечены «Не ошибка» · {}", "Hidden — marked “Not an error” · {}", group(list.len())), f_semi(18.0), p.text);
+			painter.text(Pos2::new(rect.min.x + 22.0, rect.min.y + 50.0), Align2::LEFT_CENTER, tr("«Вернуть» — строка снова появится в своём разделе.", "“Restore” — the line will appear in its section again."), f_body(13.0), p.muted);
 			let body = Rect::from_min_max(Pos2::new(rect.min.x + 12.0, rect.min.y + 70.0), Pos2::new(rect.max.x - 8.0, rect.max.y - 62.0));
-			painter.line_segment([Pos2::new(rect.min.x + 1.0, body.min.y), Pos2::new(rect.max.x - 1.0, body.min.y)], Stroke::new(1.0, p.div));
+			painter.line_segment([Pos2::new(rect.min.x + 1.0, body.min.y), Pos2::new(rect.max.x - 1.0, body.min.y)], Stroke::new(1.0_f32, p.div));
 			let lr = Rect::from_min_max(body.min, Pos2::new(body.max.x - BAR_W, body.max.y));
 			let mut c = ui.new_child(egui::UiBuilder::new().max_rect(lr));
 			c.set_clip_rect(lr);
@@ -3287,7 +3568,7 @@ impl App {
 					if small_button(&mut bu, &p, tr("Вернуть", "Restore"), Some("rotate-ccw"), 30.0, true, p.accent).clicked() {
 						back.push(key.clone());
 					}
-					ui.painter().line_segment([Pos2::new(rr.min.x, rr.max.y), Pos2::new(rr.max.x, rr.max.y)], Stroke::new(1.0, p.div2));
+					ui.painter().line_segment([Pos2::new(rr.min.x, rr.max.y), Pos2::new(rr.max.x, rr.max.y)], Stroke::new(1.0_f32, p.div2));
 				}
 			}).middle_scroll(&c);
 			if let Some(o) = vbar(ui, &p, "hidden", Rect::from_min_max(Pos2::new(body.max.x - BAR_W + 2.0, body.min.y + 4.0), Pos2::new(body.max.x - 3.0, body.max.y - 4.0)), out.state.offset.y, out.content_size.y, out.inner_rect.height()) {
@@ -3314,7 +3595,9 @@ impl App {
 				self.ignored.remove(&k);
 			}
 			self.rows_cache = None;
-			write_set(&ign_file(), tr("скрытые кнопкой «Не ошибка» (раздел, файл, строка)", "hidden with the 'Not an error' button (section, file, line)"), &self.ignored);
+			if let Err(e) = write_set(&ign_file(), tr("скрытые кнопкой «Не ошибка» (раздел, файл, строка)", "hidden with the “Not an error” button (section, file, line)"), &self.ignored) {
+				self.flash(&trf!("✖ Список «Не ошибка» не записан — после перезапуска строки вернутся. {e}", "✖ The “Not an error” list was not saved — after a restart the lines will come back. {e}"));
+			}
 		}
 		if let Some(o) = bar_out {
 			self.bar_set.insert("hidden", o);
@@ -3334,6 +3617,7 @@ const BAR_W: f32 = 14.0;
 /// Полоса прокрутки: дорожка с контуром и ползунок цвета кнопок (не короче 64 точек).
 /// Возвращает новое смещение, если ползунок потащили или щёлкнули по дорожке.
 fn vbar(ui: &egui::Ui, p: &Pal, id: &'static str, track: Rect, offset: f32, content: f32, view: f32) -> Option<f32> {
+	let track = Rect::from_min_max(Pos2::new(track.max.x - 10.0, track.min.y), track.max);
 	if content <= view + 1.0 || track.height() < 20.0 {
 		return None;
 	}
@@ -3360,11 +3644,52 @@ fn vbar(ui: &egui::Ui, p: &Pal, id: &'static str, track: Rect, offset: f32, cont
 		}
 	let hot = resp.hovered() || resp.dragged();
 	let painter = ui.painter();
-	painter.rect(track, 6, p.div2.gamma_multiply(0.6), Stroke::new(1.0, p.div), StrokeKind::Inside);
+	painter.rect(track, 6, scroll_track(p), Stroke::NONE, StrokeKind::Inside);
 	let fill = if resp.dragged() { p.accent_strong } else if hot { p.accent_strong.gamma_multiply(0.9) } else { p.accent };
-	painter.rect(handle.shrink(1.0), 5, fill, Stroke::new(1.0, p.accent_strong), StrokeKind::Inside);
+	painter.rect(handle.shrink(1.0), 5, fill, Stroke::new(1.0_f32, p.accent_strong), StrokeKind::Inside);
 	if hot {
 		ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
 	}
 	new
+}
+
+
+fn codes_into(job: &mut egui::text::LayoutJob, raw: &str, hits: &[String], dict_terms: &[String], z: f32, p: &Pal) {
+	let (text, codes) = compare::clean_codes(raw, true);
+	let chars: Vec<char> = text.chars().collect();
+	let mut mark = vec![0u8; chars.len()];
+	for (m, terms) in [(1u8, hits), (2u8, dict_terms)] {
+		for (a, b) in compare::highlights(&text, terms) {
+			for x in &mut mark[a.min(chars.len())..b.min(chars.len())] {
+				*x = m;
+			}
+		}
+	}
+	let fmt = |bg: Color32| egui::TextFormat { font_id: f_body(14.0 * z), color: p.text, background: bg, line_height: Some(20.3 * z), ..Default::default() };
+	let cfmt = egui::TextFormat { font_id: f_mono(11.5 * z), color: p.muted, line_height: Some(20.3 * z), ..Default::default() };
+	let (mut ci, mut k) = (0usize, 0usize);
+	loop {
+		while ci < codes.len() && codes[ci].0 <= k {
+			job.append(&codes[ci].1, 0.0, cfmt.clone());
+			ci += 1;
+		}
+		if k >= chars.len() {
+			break;
+		}
+		let next = codes.get(ci).map_or(chars.len(), |c| c.0);
+		let mut e = k + 1;
+		while e < chars.len() && e < next && mark[e] == mark[k] {
+			e += 1;
+		}
+		let bg = match mark[k] {
+			1 => p.hit,
+			2 => p.dict,
+			_ => Color32::TRANSPARENT,
+		};
+		job.append(&chars[k..e].iter().collect::<String>(), 0.0, fmt(bg));
+		k = e;
+	}
+	if raw.trim().is_empty() {
+		job.append(" ", 0.0, fmt(Color32::TRANSPARENT));
+	}
 }

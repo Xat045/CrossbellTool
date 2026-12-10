@@ -114,7 +114,7 @@ impl MstQrt {
 }
 
 fn div(val: u16) -> Result<u8, WriteError> {
-	ensure!(val % 10 == 0);
+	ensure!(val.is_multiple_of(10));
 	Ok(cast(val / 10)?)
 }
 

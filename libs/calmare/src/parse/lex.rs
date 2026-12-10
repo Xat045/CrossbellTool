@@ -48,7 +48,7 @@ impl<'a, 'b> PartialOrd<Indent<'b>> for Indent<'a> {
 
 impl<'a, 'b> PartialEq<Indent<'b>> for Option<Indent<'a>> {
 	fn eq(&self, other: &Indent<'b>) -> bool {
-		self.as_ref().map_or(false, |a| a == other)
+		self.as_ref() == Some(other)
 	}
 }
 

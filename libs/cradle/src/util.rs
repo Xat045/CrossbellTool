@@ -49,7 +49,7 @@ pub fn tile<I>(
 	if frames.is_empty() {
 		return ImageBuffer::new(0, 0)
 	}
-	let height = (frames.len() as u32 + width-1) / width;
+	let height = (frames.len() as u32).div_ceil(width);
 	let (w, h) = frames[0].dimensions();
 	let mut img = ImageBuffer::new(width * w, height * h);
 	for (i, f) in frames.iter().enumerate() {

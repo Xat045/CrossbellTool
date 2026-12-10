@@ -537,8 +537,7 @@ fn text(f: &mut Context, v: &Text) {
 		let mut it = page.iter().peekable();
 		f.kw("{").line();
 		f.indent(|f| {
-			loop {
-				let Some(next) = it.next() else { break };
+			while let Some(next) = it.next() {
 				match next {
 					TextSegment::String(s) => {
 						if f.is_line() && s.starts_with(' ') {

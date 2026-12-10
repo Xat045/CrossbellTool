@@ -2,6 +2,7 @@ use themelios::types::Game;
 use themelios::lookup::Lookup;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 enum Space {
 	None,
 	Space,

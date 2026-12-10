@@ -91,7 +91,7 @@ fn test() -> Result<(), Box<dyn std::error::Error>> {
 	paths.sort_by_key(|a| a.path());
 	for f in paths.iter() {
 		let p = f.path();
-		if p.extension().map_or(true, |a| a != "_ch") {
+		if p.extension().is_none_or(|a| a != "_ch") {
 			continue
 		}
 		println!("{}", p.display());

@@ -126,11 +126,10 @@ fn block0<'a>(ctx: &Context<'a>, pos: &mut usize, end: usize, cont: Option<&'a L
 				let mut brk = None;
 				for case_end in ends.clone() {
 					let case_end = ctx.label(*pos..end, case_end)?;
-					if let Some(FlatInsn::Goto(label)) = ctx.insns[*pos..case_end].last() {
-						if ctx.label(case_end..end, label).is_ok() {
+					if let Some(FlatInsn::Goto(label)) = ctx.insns[*pos..case_end].last()
+						&& ctx.label(case_end..end, label).is_ok() {
 							brk = Some(label);
 						}
-					}
 				}
 
 				let mut arms = Vec::new();

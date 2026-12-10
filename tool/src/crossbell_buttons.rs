@@ -20,9 +20,8 @@
 
 #[allow(unused_imports)]
 use crossbell_tool::{leprintln, lformat, lprintln};
-#[allow(unused_imports)]
-use crossbell_tool::lang::tr;
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use crate::gui_common::tr;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -59,14 +58,14 @@ pub fn is_atlas(n: u32) -> bool {
 ///
 /// Как код записан в тексте: #165I, предмет (#060M), достижение.
 pub fn code_label(n: u32) -> String {
-	if n >= RECORD_BASE { lformat!("достижение {}", "achievement {}", n - RECORD_BASE + 1) } else if n >= ITEM_BASE { lformat!("предмет {}", "item {}", n - ITEM_BASE) } else { format!("#{n}I") }
+	if n >= RECORD_BASE { trf!("достижение {}", "achievement {}", n - RECORD_BASE + 1) } else if n >= ITEM_BASE { trf!("предмет {}", "item {}", n - ITEM_BASE) } else { format!("#{n}I") }
 }
 
 /// Device names; the fifth is PlayStation 5 (buttons_ps5.itp).
 ///
 /// Названия устройств: пятое — PlayStation 5 (buttons_ps5.itp).
 pub fn devices() -> [&'static str; 6] {
-	devices_list()
+	devices_list().map(crate::gui_common::trc)
 }
 
 pub fn devices_list() -> [&'static str; 6] {
@@ -342,7 +341,7 @@ impl Buttons {
 		let d = icons_root().join(&dir);
 		let in_pack = pack::has_game(&dir);
 		let missing = !in_pack && !d.is_dir();
-		let no_icons = lformat!("Нет файла «{}» рядом с программой — распакуйте архив Сверки целиком.", "The file '{}' is not next to the program: unpack the whole CrossbellCompare archive.", pack::FILE);
+		let no_icons = trf!("Нет файла «{}» рядом с программой — распакуйте архив Сверки целиком.", "There is no “{}” file next to the program — unpack the whole Compare archive.", pack::FILE);
 		self.load_set(&d, dir == "Azure", in_pack.then_some(dir.as_str()));
 		if missing {
 			self.status = no_icons;
@@ -395,10 +394,11 @@ impl Buttons {
 			}
 		}
 		let yes = |b: bool| if b { tr("найдена", "found") } else { tr("не найдена", "not found") };
-		self.status = lformat!("c_icon1 (сепит, предметы) — {} · buttons/keys (кнопки, клавиши) — {} · t_item (значки предметов #…M) — {}", "c_icon1 (sepith, items) {} · buttons/keys (buttons, keys) {} · t_item (#…M item icons) {}",
+		self.status = trf!(
+			"c_icon1 (сепит, предметы) — {} · buttons/keys (кнопки, клавиши) — {} · t_item (значки предметов #…M) — {}", "c_icon1 (sepith, items) — {} · buttons/keys (buttons, keys) — {} · t_item (item icons #…M) — {}",
 			yes(self.icons.is_some()),
 			yes(self.prompts.is_some() && self.keys_img.is_some()),
-			if self.items.is_empty() { tr("не найдена", "not found").to_string() } else { lformat!("{} предметов", "{} items", self.items.len()) }
+			if self.items.is_empty() { tr("не найдена", "not found").to_string() } else { trf!("{} предметов", "{} items", self.items.len()) }
 		);
 	}
 
@@ -474,7 +474,7 @@ impl Buttons {
 		self.aspects.borrow_mut().retain(|k, _| k.starts_with("i:"));
 	}
 
-	fn locate(&self, n: u32) -> Option<(String, Vec<(u32, u32, u32, u32)>, u8)> {
+	fn locate(&self, n: u32) -> Option<Located> {
 		if n >= RECORD_BASE {
 			let c = n - RECORD_BASE;
 			return Some((format!("r:{c}"), vec![((c % 8) * 128, (c / 8) * 128, 128, 128)], 4));
@@ -644,7 +644,7 @@ impl Buttons {
 		if self.device == 5 {
 			self.kb_of(n)
 		} else {
-			self.pad_of(n).map(|k| split_combo(&k).iter().map(|p| pad_table().iter().find(|x| x.0 == p).map(|x| x.1.to_string()).unwrap_or(p.clone())).collect::<Vec<_>>().join("+"))
+			self.pad_of(n).map(|k| split_combo(&k).iter().map(|p| pad_table().iter().find(|x| x.0 == p).map(|x| crate::gui_common::trc(x.1).to_string()).unwrap_or(p.clone())).collect::<Vec<_>>().join("+"))
 		}
 	}
 }
@@ -888,3 +888,8 @@ pub fn scan(texts: impl Iterator<Item = String>) -> BTreeMap<u32, (usize, String
 	}
 	m
 }
+
+/// where an icon is: (atlas key, rectangles x, y, width, height in it, source)
+///
+/// где лежит значок: (ключ атласа, прямоугольники x, y, ширина, высота в нём, источник)
+type Located = (String, Vec<(u32, u32, u32, u32)>, u8);

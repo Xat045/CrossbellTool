@@ -68,6 +68,47 @@ pub fn decompile_xlsx(data: &[u8], stem: &str, file_name: &str) -> Result<(Vec<u
 	Ok((book, doc.string_count()))
 }
 
+pub fn decompile_json(data: &[u8], stem: &str, file_name: &str) -> Result<(Vec<u8>, usize), String> {
+	let fmt = formats::find(stem).ok_or_else(|| tr("формат этой таблицы пока не поддерживается", "this table's format is not supported yet").to_string())?;
+	let mut d = Disc::new(data);
+	(fmt.rule)(&mut d)?;
+	let doc = d.finish()?;
+	let recs: Vec<serde_json::Value> = (0..doc.items.len())
+		.map(|i| match doc.item_text(i) {
+			Some(t) => serde_json::json!({ "Код": doc.item_header(i), "Text": t }),
+			None => serde_json::json!({ "Код": doc.item_header(i) }),
+		})
+		.collect();
+	let v = serde_json::json!({ "Таблица": file_name, "Формат": fmt.name, "Записи": recs });
+	let json = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
+	let back = compile_json(&json).map_err(|e| lformat!("внутренняя ошибка проверки: {e}", "internal check error: {e}"))?;
+	if back != data {
+		return Err(tr("внутренняя ошибка: после обратной сборки файл отличается от исходного", "internal error: after building back the file differs from the source").into());
+	}
+	Ok((json, doc.string_count()))
+}
+
+pub fn compile_json(json: &[u8]) -> Result<Vec<u8>, String> {
+	let v: serde_json::Value = serde_json::from_slice(json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(json)).map_err(|e| lformat!("ошибка JSON: {e}", "JSON error: {e}"))?;
+	let recs = v.get("Записи").and_then(|r| r.as_array()).ok_or(tr("нет «Записи» — это не таблица этой программы", "no records key: this is not a table of this program"))?;
+	let mut s = String::from("; kiseki-tool table (из JSON)\n\n");
+	for (n, r) in recs.iter().enumerate() {
+		let code = r.get("Код").and_then(|c| c.as_str()).ok_or_else(|| lformat!("запись {n}: нет «Код»", "record {n}: no code key"))?;
+		s.push_str(code);
+		s.push('\n');
+		if let Some(t) = r.get("Text").and_then(|t| t.as_str()) {
+			let t = crate::crossbell::text::normalize(t);
+			model::push_text_lines(&mut s, &t);
+		}
+	}
+	Doc::from_text(&s)?.build()
+}
+
+pub fn looks_like_table_json(src: &str) -> bool {
+	let t = src.trim_start_matches('\u{FEFF}').trim_start();
+	t.starts_with('{') && t.contains("\"Таблица\"") && t.contains("\"Записи\"")
+}
+
 pub fn compile_xlsx(book: &[u8]) -> Result<Vec<u8>, String> {
 	let text = xlsx::to_table_text(book)?;
 	let doc = Doc::from_text(&text)?;
@@ -141,9 +182,9 @@ fn keyed(doc: &Doc) -> Vec<(String, String, String)> {
 	}
 	let mut out = Vec::new();
 	let mut k = 0usize;
-	for i in 0..doc.items.len() {
+	for (i, rk) in refkey.iter().enumerate() {
 		if let Some(t) = doc.item_text(i) {
-			let key = refkey[i].clone().unwrap_or_else(|| format!("#{k}"));
+			let key = rk.clone().unwrap_or_else(|| format!("#{k}"));
 			out.push((format!("s{i}"), key, t));
 			k += 1;
 		}

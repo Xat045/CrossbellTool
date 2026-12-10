@@ -150,29 +150,35 @@ pub fn read1005(data: &[u8]) -> Result<Itp, Error> {
 	};
 
 	let size = f.u32()? as usize;
-	let d = decompress(&mut f)?;
+	let mut d = decompress(&mut f)?;
 	ensure!(d.len() == size, "wrong decompressed size");
-	let mut g = Reader::new(&d);
 
 	let mut ncolors = vec![0; (h/8)*(w/16)];
-	nibbles(&mut g, &mut ncolors)?;
+	nibbles(&mut Reader::new(&d), &mut ncolors)?;
 	for a in &mut ncolors {
 		if *a != 0 {
 			*a += 1;
 		}
 	}
-
 	let totalcolors = 1 + ncolors.iter().map(|a| *a as usize).sum::<usize>();
-	let mut c = Reader::new(g.slice(totalcolors)?);
+	let need = ncolors.len() / 2 + totalcolors + ncolors.iter().filter(|&&a| a != 0).count() * 64;
+	if d.len() < need {
+		d.resize(need, 0);
+	}
+	let mut g = Reader::new(&d);
+	g.slice(ncolors.len() / 2)?;
+
+	let all = g.slice(totalcolors)?;
+	let mut cpos = 0;
 
 	let mut pixels = Vec::with_capacity(h*w);
 	for ncolors in ncolors {
 		let mut chunk = [0; 8*16];
 		if ncolors != 0 {
-			let colors = c.slice(ncolors as usize)?;
 			nibbles(&mut g, &mut chunk)?;
-			ensure!(chunk.iter().all(|&a| (a as usize) < colors.len()), "itp1005: color index out of range");
-			chunk = chunk.map(|a| colors[a as usize]);
+			ensure!(chunk.iter().all(|&a| cpos + (a as usize) < all.len()), "itp1005: color index out of range");
+			chunk = chunk.map(|a| all[cpos + a as usize]);
+			cpos += ncolors as usize;
 		}
 		pixels.extend(chunk);
 	}
@@ -196,10 +202,10 @@ pub fn read1006(data: &[u8]) -> Result<Itp, Error> {
 	let h = f.u16()? as usize;
 	let flags = f.u16()?;
 
-	ensure!(w%cw == 0 && h%ch == 0, "invalid chunk size");
+	ensure!(cw >= 2 && ch >= 2 && w > 0 && h > 0 && w.is_multiple_of(2) && h.is_multiple_of(2), "invalid chunk size");
 
 	let data = if flags & 0x8000 != 0 {
-		let d = decompress(&mut f)?;
+		let d = decompress_upto(&mut f, size - 16)?;
 		ensure!(d.len() == size - 16, "invalid ccpi size");
 		Cow::Owned(d)
 	} else {
@@ -215,9 +221,11 @@ pub fn read1006(data: &[u8]) -> Result<Itp, Error> {
 		Vec::new()
 	};
 
-	let mut pixels = Vec::with_capacity(w*h);
+	let mut pixels = vec![0u8; w*h];
+	let mut chunk = Vec::with_capacity(cw*ch);
 	let mut tiles = Vec::with_capacity(256);
-	for _ in 0..(h/ch)*(w/cw) {
+	for (y0, x0) in (0..h).step_by(ch).flat_map(|y| (0..w).step_by(cw).map(move |x| (y, x))) {
+		let (bw, bh) = (cw.min(w - x0), ch.min(h - y0));
 		tiles.clear();
 		let n = g.u8()? as usize;
 		for _ in 0..n {
@@ -232,24 +240,74 @@ pub fn read1006(data: &[u8]) -> Result<Itp, Error> {
 			tiles.push([c,d,a,b]); // y-flip
 		}
 
-		let end = pixels.len() + ch*cw;
+		chunk.clear();
+		let end = bw*bh;
 		let mut last = 0;
-		while pixels.len() < end {
+		while chunk.len() < end {
 			match g.u8()? {
 				0xFF => for _ in 0..g.u8()? {
-					pixels.extend(tiles[last]);
+					chunk.extend(*tiles.get(last).ok_or_else(|| tile_error(last))?);
 				},
 				v => {
 					last = v as usize;
-					pixels.extend(tiles[last])
+					chunk.extend(*tiles.get(last).ok_or_else(|| tile_error(last))?)
 				}
 			}
 		}
-		ensure!(pixels.len() == end, "overshot when reading tile");
+		ensure!(chunk.len() == end, "overshot when reading tile");
+		let tw = bw / 2;
+		for (t, tile) in chunk.chunks_exact(4).enumerate() {
+			let (y, x) = (y0 + t / tw * 2, x0 + t % tw * 2);
+			pixels[y*w + x] = tile[0];
+			pixels[y*w + x + 1] = tile[1];
+			pixels[(y+1)*w + x] = tile[2];
+			pixels[(y+1)*w + x + 1] = tile[3];
+		}
 	}
 
-	swizzle(&pixels.clone(), &mut pixels, [h/ch, w/cw, ch/2, cw/2, 2, 2], [0,2,4,1,3,5]);
 	Ok(Itp { palette, image: image(w, h, pixels)? })
+}
+
+fn tile_error(i: usize) -> Error {
+	Error::Invalid { error: format!("ccpi: tile {i} not defined"), backtrace: std::backtrace::Backtrace::capture() }
+}
+
+fn decompress_upto(f: &mut Reader, want: usize) -> Result<Vec<u8>, Error> {
+	let csize = f.u32()? as usize;
+	let start = f.pos();
+	let usize = f.u32()? as usize;
+	let mut out = Vec::with_capacity(usize);
+	for _ in 1..f.u32()? {
+		let Some(chunklen) = (f.u16()? as usize).checked_sub(2) else { bail!("ed7: bad chunk") };
+		bzip::decompress_chunk(f.slice(chunklen)?, &mut out)?;
+		f.check_u8(1)?;
+	}
+	f.check_u32(0x06000006)?;
+	f.slice(3)?;
+	ensure!(csize == f.pos() - start, "ed7: wrong compressed size");
+	ensure!(out.len() == usize || (usize == want && out.len() > want), "ed7: wrong decompressed size");
+	out.truncate(usize);
+	Ok(out)
+}
+
+pub fn read_rgba32(data: &[u8]) -> Result<Option<(usize, usize, Vec<u8>)>, Error> {
+	if data.len() < 12 || data[0] != 0x10 || data[1] != 0x08 {
+		return Ok(None);
+	}
+	let mut f = Reader::new(data);
+	f.slice(4)?;
+	let w = f.u32()? as usize;
+	let h = f.u32()? as usize;
+	ensure!(w > 0 && h > 0 && w <= 8192 && h <= 8192, "itp rgba32: invalid size {w}x{h}");
+	let mut px = Vec::with_capacity(w * h * 4);
+	while !f.is_empty() {
+		px.extend(decompress(&mut f)?);
+	}
+	ensure!(px.len() == w * h * 4, "itp rgba32: {} bytes instead of {}", px.len(), w * h * 4);
+	for p in px.chunks_exact_mut(4) {
+		p.swap(0, 2);
+	}
+	Ok(Some((w, h, px)))
 }
 
 pub(crate) fn read_palette(pal_size: u32, g: &mut Reader) -> Result<Vec<Rgba<u8>>, Error> {

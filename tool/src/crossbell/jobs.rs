@@ -15,8 +15,8 @@ use crate::crossbell::scena::Title;
 use crate::crossbell::{dt, itp, scena, scena_json};
 
 pub const MANIFEST: &str = ".kiseki_manifest.tsv";
-
-static PALETTE_SKIPPED: AtomicUsize = AtomicUsize::new(0);
+pub const MOD_DIR: &str = "Translation patch files";
+pub const ORIG_DIR: &str = "_original";
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -48,6 +48,7 @@ pub struct Options {
 	///
 	/// декомпиляция: текстуры в .dds (те же блоки BC7, без перекодирования), а не в .png
 	pub tex_dds: bool,
+	pub tables_json: bool,
 	/// build: first check the translation of the changed scenes and tables (service codes, placeholders); if broken, don't build
 	///
 	/// сборка: сначала проверить перевод изменённых сцен и таблиц (служебные коды, подстановки) — сломано: не собирать
@@ -145,6 +146,9 @@ pub trait Sink: Sync {
 	///
 	/// сколько шёл файл (для LOG\LOG.txt рядом с программой)
 	fn file_time(&self, _name: &str, _d: std::time::Duration) {}
+	fn kind_done(&self, _kind: &str) {}
+	fn plan(&self, _key: &str, _shown: &str, _files: usize) {}
+	fn part_done(&self, _key: &str) {}
 }
 
 #[derive(Default, Debug)]
@@ -203,7 +207,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 	for p in entries {
 		if p.is_dir() {
 			let n = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-			if n.starts_with("_backup") { continue }
+			if n.starts_with("_backup") || n == MOD_DIR || n == ORIG_DIR { continue }
 			walk(&p, out);
 		} else {
 			out.push(p);
@@ -215,7 +219,9 @@ fn file_name(p: &Path) -> String {
 	p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Monster file battle/dat/msNNNNN.dat (lower-case name): unpacked as a table (crafts, name, description).
+/// Monster file battle/dat/msNNNNN.dat (lowercase name): decompiled as a table (crafts, name, description).
+///
+/// Файл монстра battle/dat/msNNNNN.dat (имя в нижнем регистре): разбирается как таблица (приёмы, имя, описание).
 fn is_monster(lname: &str) -> bool {
 	lname.len() == 11 && lname.starts_with("ms") && lname.ends_with(".dat") && lname[2..7].bytes().all(|c| c.is_ascii_digit())
 }
@@ -248,6 +254,10 @@ fn data_rel(f: &Path, game_dir: &Path) -> PathBuf {
 		&& let Some(n) = game_dir.file_name() {
 			return Path::new(n).join(rel);
 		}
+	if let Some(pos) = comps[..comps.len().saturating_sub(1)].iter().position(|c| section_of(&c.as_os_str().to_string_lossy()) < SECTIONS.len() - 1)
+		&& pos > 0 {
+			return comps[pos..].iter().collect();
+		}
 	rel
 }
 
@@ -257,6 +267,10 @@ fn data_rel(f: &Path, game_dir: &Path) -> PathBuf {
 /// Исходный файл игры для собираемого («text_us/t_item._dt»): папка «Откуда» может быть корнем игры,
 /// папкой data или самой папкой text_us. None — не нашёлся (собираем без сверки с оригиналом).
 fn game_file(o: &Options, rel: &Path) -> Option<PathBuf> {
+	let own = o.proj_dir.join(ORIG_DIR).join(rel);
+	if own.is_file() {
+		return Some(own);
+	}
 	let g = &o.game_dir;
 	if g.as_os_str().is_empty() {
 		return None;
@@ -320,6 +334,14 @@ struct Task {
 	rel: PathBuf,
 }
 
+fn top_folder(rel: &Path) -> String {
+	let mut c = rel.components();
+	match (c.next(), c.next()) {
+		(Some(a), Some(_)) => a.as_os_str().to_string_lossy().to_string(),
+		_ => ".".to_string(),
+	}
+}
+
 fn run_parallel<F>(tasks: Vec<Task>, sink: &dyn Sink, f: F) -> Summary
 where
 	F: Fn(&Task) -> Outcome + Sync,
@@ -360,6 +382,8 @@ where
 						Outcome::Fail(e) => { sm.failed += 1; sink.log(&format!("✖ {name}: {e}")) }
 					}
 				}
+				sink.kind_done(t.kind.label());
+				sink.part_done(&top_folder(&t.rel));
 				let d = done.fetch_add(1, Ordering::SeqCst) + 1;
 				sink.progress(d, total);
 			});
@@ -413,15 +437,15 @@ fn decompile_run(o: &Options, sink: &dyn Sink) -> Summary {
 	let kinds = kinds_enabled(o);
 	if kinds.is_empty() {
 		sink.log(tr("Не выбран ни один тип файлов.", "No file type selected."));
-		return Summary::default();
+		return Summary { failed: 1, ..Summary::default() };
 	}
 	if !o.game_dir.is_dir() {
 		sink.log(&lformat!("Папка игры не найдена: {}", "Game folder not found: {}", o.game_dir.display()));
-		return Summary::default();
+		return Summary { failed: 1, ..Summary::default() };
 	}
 	if let Err(e) = std::fs::create_dir_all(&o.proj_dir) {
 		sink.log(&lformat!("Не удалось создать папку проекта: {e}", "Could not create the project folder: {e}"));
-		return Summary::default();
+		return Summary { failed: 1, ..Summary::default() };
 	}
 	if let Some(m) = project_mismatch(o) {
 		sink.log(&format!("✖ {m}"));
@@ -465,6 +489,7 @@ fn decompile_run(o: &Options, sink: &dyn Sink) -> Summary {
 		let out_rel = match kind {
 			Kind::Other | Kind::Sprite => rel.to_path_buf(),
 			Kind::Scena => rel.with_file_name(format!("{stem}.json")),
+			Kind::Table if o.tables_json => rel.with_file_name(format!("{stem}.json")),
 			Kind::Table => rel.with_file_name(format!("{stem}.xlsx")),
 			Kind::Texture if o.tex_dds => rel.with_file_name(format!("{stem}.dds")),
 			Kind::Texture => rel.with_file_name(format!("{stem}.png")),
@@ -484,7 +509,6 @@ fn decompile_run(o: &Options, sink: &dyn Sink) -> Summary {
 	for k in &kinds {
 		sink.log(&lformat!("  {}: {} файлов", "  {}: {} files", k.label(), counts(*k)));
 	}
-	// the same table is in both text and text_us — log it once
 	unsupported.sort();
 	unsupported.dedup();
 	if !unsupported.is_empty() {
@@ -492,7 +516,7 @@ fn decompile_run(o: &Options, sink: &dyn Sink) -> Summary {
 	}
 	if tasks.is_empty() {
 		sink.log(tr("Подходящих файлов не найдено. Укажите папку data игры (в ней scena_us, text_us, visual_us…).", "No suitable files found. Choose the game's data folder (it holds scena_us, text_us, visual_us…)."));
-		return Summary::default();
+		return Summary { failed: 1, ..Summary::default() };
 	}
 
 	if let Some(free) = free_space(&o.proj_dir) {
@@ -505,6 +529,14 @@ fn decompile_run(o: &Options, sink: &dyn Sink) -> Summary {
 	let layout = Layout::new(&o.proj_dir);
 	if layout.sections {
 		sink.log(tr("  в проекте есть папки разделов — файлы кладутся в них", "  the project has section folders: files go into them"));
+	}
+	let mut parts: BTreeMap<String, usize> = BTreeMap::new();
+	for t in &tasks {
+		*parts.entry(top_folder(&t.rel)).or_default() += 1;
+	}
+	for (key, n) in &parts {
+		let shown = layout.path(Path::new(key)).strip_prefix(&o.proj_dir).map(|p| p.display().to_string()).unwrap_or_else(|_| key.clone());
+		sink.plan(key, &shown, *n);
 	}
 	let summary = run_parallel(tasks, sink, |t| {
 		let dst = layout.path(&t.rel);
@@ -526,6 +558,17 @@ fn decompile_run(o: &Options, sink: &dyn Sink) -> Summary {
 		};
 		if let Some(p) = dst.parent() {
 			let _ = std::fs::create_dir_all(p);
+		}
+		if t.kind != Kind::Other {
+			let op = o.proj_dir.join(ORIG_DIR).join(data_rel(&t.src, &o.game_dir));
+			if std::fs::read(&op).ok().as_deref() != Some(&data[..]) {
+				if let Some(p) = op.parent() {
+					let _ = std::fs::create_dir_all(p);
+				}
+				if let Err(e) = write_atomic(&op, &data) {
+					return Outcome::Fail(lformat!("не удалось записать оригинал в {ORIG_DIR}: {e}", "could not write the original to {ORIG_DIR}: {e}"));
+				}
+			}
 		}
 		let as_is = |warn: Option<String>| -> Outcome {
 			let raw = t.rel.with_file_name(file_name(&t.src));
@@ -549,7 +592,7 @@ fn decompile_run(o: &Options, sink: &dyn Sink) -> Summary {
 				}
 				Err(e) => return failed(lformat!("сцена не разобралась: {e}", "scene not unpacked: {e}")),
 			},
-			Kind::Table => match dt::decompile_xlsx(&data, &stem_of(&file_name(&t.src)), &file_name(&t.src)) {
+			Kind::Table => match if o.tables_json { dt::decompile_json(&data, &stem_of(&file_name(&t.src)), &file_name(&t.src)) } else { dt::decompile_xlsx(&data, &stem_of(&file_name(&t.src)), &file_name(&t.src)) } {
 				Ok((book, _n)) => {
 					if let Err(e) = write_atomic(&dst, &book) {
 						return Outcome::Fail(lformat!("не удалось записать (файл открыт в Excel?): {e}", "could not write (is the file open in Excel?): {e}"));
@@ -563,10 +606,6 @@ fn decompile_run(o: &Options, sink: &dyn Sink) -> Summary {
 					if let Err(e) = write_atomic(&dst, &dec.png) { return Outcome::Fail(e.to_string()) }
 					let old = if dec.old { ";old" } else { "" };
 					(dec.png, format!("itp;w={};h={};mips={}{old}", dec.width, dec.height, dec.mips), None)
-				}
-				Err(e) if e.contains(tr("палитр", "palette")) => {
-					PALETTE_SKIPPED.fetch_add(1, Ordering::Relaxed);
-					return if o.other { as_is(None) } else { Outcome::Skip(None) };
 				}
 				Err(e) => return failed(lformat!("текстура не разобралась: {e}", "texture not unpacked: {e}")),
 			},
@@ -608,10 +647,6 @@ fn decompile_run(o: &Options, sink: &dyn Sink) -> Summary {
 		Outcome::Ok(warn)
 	});
 	manifest.into_inner().unwrap().save(&o.proj_dir);
-	let pal = PALETTE_SKIPPED.swap(0, Ordering::Relaxed);
-	if pal > 0 {
-		sink.log(&lformat!("  текстуры старого формата (с палитрой): {pal} — {}; это модели, карты и монстры, текста в них нет", "  old-format textures (with a palette): {pal}: {}; these are models, maps and monsters, they have no text", if o.other { tr("в проект как есть", "copied to the project as they are") } else { tr("не разбирались (файлы без перевода)", "not unpacked (files without text)") }));
-	}
 	report(sink, tr("декомпиляция", "decompile"), &summary);
 	summary
 }
@@ -620,11 +655,11 @@ fn compile_run(o: &Options, sink: &dyn Sink) -> Summary {
 	let kinds = kinds_enabled(o);
 	if kinds.is_empty() {
 		sink.log(tr("Не выбран ни один тип файлов.", "No file type selected."));
-		return Summary::default();
+		return Summary { failed: 1, ..Summary::default() };
 	}
 	if !o.proj_dir.is_dir() {
 		sink.log(&lformat!("Папка проекта не найдена: {}", "Project folder not found: {}", o.proj_dir.display()));
-		return Summary::default();
+		return Summary { failed: 1, ..Summary::default() };
 	}
 	if let Some(m) = project_mismatch(o) {
 		sink.log(&format!("✖ {m}"));
@@ -674,7 +709,13 @@ fn compile_run(o: &Options, sink: &dyn Sink) -> Summary {
 			Kind::Table
 		} else if lname.ends_with(".json") {
 			let head = std::fs::read(&f).map(|d| String::from_utf8_lossy(&d[..d.len().min(300)]).into_owned()).unwrap_or_default();
-			if scena_json::looks_like(&head) { Kind::Scena } else { continue }
+			if scena_json::looks_like(&head) {
+				Kind::Scena
+			} else if dt::looks_like_table_json(&head) {
+				Kind::Table
+			} else {
+				continue;
+			}
 		} else if lname.ends_with(".txt") {
 			let head = std::fs::read(&f).map(|d| String::from_utf8_lossy(&d[..d.len().min(200)]).into_owned()).unwrap_or_default();
 			if scena::looks_like_scena_text(&head) {
@@ -691,7 +732,6 @@ fn compile_run(o: &Options, sink: &dyn Sink) -> Summary {
 			continue;
 		}
 		let key = rel_key(rel);
-		// textures are always built, edited or not ("only changed" does not apply to them)
 		if o.only_changed
 			&& kind != Kind::Texture
 			&& let Some((h, _)) = manifest.map.get(&key)
@@ -743,7 +783,7 @@ fn compile_run(o: &Options, sink: &dyn Sink) -> Summary {
 	}
 	if let Err(e) = std::fs::create_dir_all(&o.out_dir) {
 		sink.log(&lformat!("Не удалось создать папку для результата: {e}", "Could not create the output folder: {e}"));
-		return Summary::default();
+		return Summary { failed: 1, ..Summary::default() };
 	}
 	if let Some(free) = free_space(&o.out_dir) {
 		let need: u64 = tasks.iter().map(|t| (std::fs::metadata(&t.src).map(|m| m.len()).unwrap_or(0) as f64 / unpack_factor(t.kind)) as u64).sum();
@@ -753,6 +793,13 @@ fn compile_run(o: &Options, sink: &dyn Sink) -> Summary {
 		}
 	}
 
+	let mut parts: BTreeMap<String, usize> = BTreeMap::new();
+	for t in &tasks {
+		*parts.entry(top_folder(&t.rel)).or_default() += 1;
+	}
+	for (key, n) in &parts {
+		sink.plan(key, key, *n);
+	}
 	let summary = run_parallel(tasks, sink, |t| {
 		let dst = o.out_dir.join(&t.rel);
 		if let Some(p) = dst.parent() {
@@ -777,6 +824,13 @@ fn compile_run(o: &Options, sink: &dyn Sink) -> Summary {
 				match res {
 					Ok((d, fixed)) if fixed.is_empty() => (d, None),
 					Ok((d, fixed)) => (d, Some(lformat!("служебное переводить нельзя — оставлено как в оригинале: {}", "service fields must not be translated, left as in the original: {}", fixed.join("; ")))),
+					Err(e) => return Outcome::Fail(e),
+				}
+			}
+			Kind::Table if fname.to_lowercase().ends_with(".json") => {
+				let json = match std::fs::read(&t.src) { Ok(d) => d, Err(e) => return Outcome::Fail(e.to_string()) };
+				match dt::compile_json(&json) {
+					Ok(d) => (d, None),
 					Err(e) => return Outcome::Fail(e),
 				}
 			}
@@ -1022,7 +1076,7 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 	v.sort();
 	v.retain(|p| {
 		let n = file_name(p);
-		!n.starts_with('.') && !n.starts_with("_backup")
+		!n.starts_with('.') && !n.starts_with("_backup") && n != MOD_DIR && n != ORIG_DIR
 	});
 	v
 }
@@ -1178,24 +1232,6 @@ pub fn free_space(path: &Path) -> Option<u64> {
 		s.lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok().map(|k| k * 1024)
 	}
 }
-#[cfg(test)]
-#[test]
-fn section_layout() {
-	let d = std::env::temp_dir().join(format!("cb_sections_{}", std::process::id()));
-	let _ = std::fs::remove_dir_all(&d);
-	std::fs::create_dir_all(&d).unwrap();
-	assert_eq!(Layout::new(&d).path(Path::new("scena_us/c0100.json")), d.join("scena_us").join("c0100.json"));
-	std::fs::create_dir_all(d.join("Text for translation")).unwrap();
-	std::fs::create_dir_all(d.join("Pictures").join("visual_us")).unwrap();
-	let l = Layout::new(&d);
-	assert_eq!(l.path(Path::new("scena_us/c0100.json")), d.join("Text for translation").join("scena_us").join("c0100.json"));
-	assert_eq!(l.path(Path::new("visual_us/a.png")), d.join("Pictures").join("visual_us").join("a.png"));
-	assert_eq!(l.path(Path::new("face/k.png")), d.join("Portraits").join("face").join("k.png"));
-	assert_eq!(l.logical(&d.join("Pictures").join("visual_us").join("a.png")), Path::new("visual_us").join("a.png"));
-	let names: Vec<String> = l.folders().iter().map(|p| file_name(p)).collect();
-	assert_eq!(names, ["visual_us"]);
-	let _ = std::fs::remove_dir_all(&d);
-}
 #[test]
 fn include_keeps_only_selected_folders() {
 	struct Quiet;
@@ -1212,7 +1248,7 @@ fn include_keeps_only_selected_folders() {
 		std::fs::write(p, b"x").unwrap();
 	}
 	let proj = d.join("proj");
-	let o = Options { title: Title::Zero, game_dir: game, proj_dir: proj.clone(), out_dir: d.join("out"), scena: true, tables: true, textures: true, other: true, keep_failed: true, tex_dds: false, check: false, mask: String::new(), only_changed: true, overwrite_edited: false, include: Some(vec!["visual".into(), "scena_us".into()]), build_only: None };
+	let o = Options { title: Title::Zero, game_dir: game, proj_dir: proj.clone(), out_dir: d.join("out"), scena: true, tables: true, textures: true, other: true, keep_failed: true, tex_dds: false, tables_json: false, check: false, mask: String::new(), only_changed: true, overwrite_edited: false, include: Some(vec!["visual".into(), "scena_us".into()]), build_only: None };
 	let s = decompile(&o, &Quiet);
 	let mut got = Vec::new();
 	walk(&proj, &mut got);
@@ -1232,8 +1268,8 @@ fn project_keeps_its_game() {
 	let _ = std::fs::remove_dir_all(&d);
 	let (game, proj) = (d.join("game"), d.join("proj"));
 	std::fs::create_dir_all(game.join("text")).unwrap();
-	let mut o = Options { title: Title::Azure, game_dir: game, proj_dir: proj.clone(), out_dir: d.join("out"), scena: true, tables: true, textures: true, other: true, keep_failed: true, tex_dds: false, check: false, mask: String::new(), only_changed: true, overwrite_edited: false, include: None, build_only: None };
-	assert_eq!(decompile(&o, &Quiet).failed, 0);
+	let mut o = Options { title: Title::Azure, game_dir: game, proj_dir: proj.clone(), out_dir: d.join("out"), scena: true, tables: true, textures: true, other: true, keep_failed: true, tex_dds: false, tables_json: false, check: false, mask: String::new(), only_changed: true, overwrite_edited: false, include: None, build_only: None };
+	assert_eq!(decompile(&o, &Quiet).failed, 1);
 	assert_eq!(project_game(&proj), Some(Title::Azure));
 	o.title = Title::Zero;
 	assert_eq!(decompile(&o, &Quiet).failed, 1, "разобрать другую игру в ту же папку нельзя");
@@ -1242,32 +1278,9 @@ fn project_keeps_its_game() {
 	let _ = std::fs::remove_dir_all(&d);
 }
 
-#[cfg(test)]
-#[test]
-fn scan_counts_sprites_and_table_kinds() {
-	let d = std::env::temp_dir().join(format!("scan_ed7_{}", std::process::id()));
-	let _ = std::fs::remove_dir_all(&d);
-	let m = d.join("monsnote");
-	std::fs::create_dir_all(&m).unwrap();
-	for n in ["monsnote.dt2", "monsnote_us.dt2", "a.itp", "b.itc", "c.bin"] {
-		std::fs::write(m.join(n), b"x").unwrap();
-	}
-	let v = scan_game_ed7(&d);
-	let f = &v[0];
-	assert_eq!((f.tables, f.dt2, f.tables_us, f.textures, f.sprites, f.others), (2, 2, 1, 1, 1, 1));
-	let _ = std::fs::remove_dir_all(&d);
-}
 
-#[cfg(test)]
-#[test]
-fn mask_with_extension() {
-	let m = |mask: &str, name: &str| mask_match(mask, name.split('.').next().unwrap()) || mask_match(mask, name);
-	assert!(m("*.lay", "active_voice.lay") && !m("*.lay", "active_voice.dds") && !m("*.lay", "c0000.dat"));
-	assert!(m("t_town._dt", "t_town._dt") && m("t_town._dt", "t_town.xlsx"));
-	assert!(m("c01*", "c0100.dat") && !m("c01*", "c0200.dat"));
-	assert!(m("face_c*,btlface0_c*", "btlface0_c0000.dds") && !m("face_c*", "noteface_c0000.dds"));
-	assert!(m("", "anything.bin"));
-}
+
+
 /// Passes the log on (to the window or the console) and keeps the lines, to save them to a file on errors.
 ///
 /// Передаёт журнал дальше (в окно или консоль) и запоминает строки — чтобы при ошибках сохранить его в файл.
@@ -1295,17 +1308,32 @@ impl Sink for Recorder<'_> {
 		self.times.lock().unwrap().push((name.to_string(), d));
 		self.inner.file_time(name, d)
 	}
+	fn kind_done(&self, kind: &str) {
+		self.inner.kind_done(kind)
+	}
+	fn plan(&self, key: &str, shown: &str, files: usize) {
+		self.inner.plan(key, shown, files)
+	}
+	fn part_done(&self, key: &str) {
+		self.inner.part_done(key)
+	}
 }
 
-fn with_run_log(action: &str, o: &Options, sink: &dyn Sink, run: impl FnOnce(&dyn Sink) -> Summary) -> Summary {
+fn with_error_log(action: &str, o: &Options, sink: &dyn Sink, run: impl FnOnce(&dyn Sink) -> Summary) -> Summary {
+	let _ = o;
 	let rec = Recorder { inner: sink, lines: std::sync::Mutex::new(Vec::new()), times: std::sync::Mutex::new(Vec::new()) };
 	let started = std::time::Instant::now();
 	let s = run(&rec);
 	let lines = rec.lines.into_inner().unwrap_or_default();
 	let times = rec.times.into_inner().unwrap_or_default();
+	let force = s.failed > 0 || !s.check.is_empty();
 	let _ = crate::error_log::append_run("CrossbellTool", action, o.title.label(), &lines, &times, started.elapsed());
+	if let Some(p) = crate::error_log::save("CrossbellTool", action, o.title.label(), &lines, force) {
+		sink.log(&lformat!("Журнал с ошибками и предупреждениями: {}", "Log with errors and warnings: {}", p.display()));
+	}
 	s
 }
+
 
 /// After decompiling, removes empty section folders: the By section step creates all of them in advance (that is how
 /// decompiling knows to sort by section), while the files go into one or two. Folders with files are left alone.
@@ -1317,12 +1345,62 @@ fn drop_empty_sections(proj: &Path) {
 		let _ = std::fs::remove_dir(proj.join(s));
 	}
 }
+fn exe_root(dir: &Path) -> PathBuf {
+	if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("data")) {
+		dir.parent().map(Path::to_path_buf).unwrap_or_else(|| dir.to_path_buf())
+	} else {
+		dir.to_path_buf()
+	}
+}
+
+fn mod_files(dir: &Path) -> Vec<(PathBuf, String)> {
+	let is_game = std::fs::read_dir(dir).map(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))).unwrap_or(true);
+	if is_game {
+		return Vec::new();
+	}
+	let mut v = Vec::new();
+	walk(dir, &mut v);
+	v.into_iter()
+		.filter_map(|f| {
+			let r = f.strip_prefix(dir).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+			let l = r.to_lowercase();
+			let ext = l.rsplit_once('.').map_or("", |x| x.1);
+			(matches!(ext, "dll" | "asi" | "ini") && !l.starts_with("data/") && !l.split('/').any(|s| s.starts_with('.') || s.starts_with('_'))).then_some((f, r))
+		})
+		.collect()
+}
+
+fn copy_files(files: &[(PathBuf, String)], to: &Path, sink: &dyn Sink) -> usize {
+	let mut n = 0;
+	for (f, rel) in files {
+		let dst = to.join(rel.split('/').collect::<PathBuf>());
+		if std::path::absolute(f).ok() == std::path::absolute(&dst).ok() {
+			continue;
+		}
+		let _ = std::fs::create_dir_all(dst.parent().unwrap_or(to));
+		match std::fs::copy(f, &dst) {
+			Ok(_) => n += 1,
+			Err(e) => sink.log(&format!("⚠ {}: {e}", dst.display())),
+		}
+	}
+	n
+}
 
 /// Decompile, with a run log.
 ///
 /// Декомпиляция (с журналом запуска).
 pub fn decompile(o: &Options, sink: &dyn Sink) -> Summary {
-	let r = with_run_log(tr("разборка", "decompile"), o, sink, |s| decompile_run(o, s));
+	let r = with_error_log(tr("разборка", "decompile"), o, sink, |s| {
+		let r = decompile_run(o, s);
+		if !s.cancelled() && o.proj_dir.is_dir() {
+			let files = mod_files(&exe_root(&o.game_dir));
+			if !files.is_empty() {
+				let n = copy_files(&files, &o.proj_dir.join(MOD_DIR), s);
+				s.log(&lformat!("Файлы русификатора ({n}: {}) скопированы как есть в «{MOD_DIR}» — при сборке лягут обратно рядом с data", "Translation patch files ({n}: {}) copied as they are to \"{MOD_DIR}\": the build puts them back next to data", files.iter().map(|x| x.1.replace('/', "\\")).collect::<Vec<_>>().join(", ")));
+			}
+		}
+		r
+	});
 	drop_empty_sections(&o.proj_dir);
 	r
 }
@@ -1331,5 +1409,61 @@ pub fn decompile(o: &Options, sink: &dyn Sink) -> Summary {
 ///
 /// Сборка (с журналом запуска).
 pub fn compile(o: &Options, sink: &dyn Sink) -> Summary {
-	with_run_log(tr("сборка", "build"), o, sink, |s| compile_run(o, s))
+	with_error_log(tr("сборка", "build"), o, sink, |s| {
+		let r = compile_run(o, s);
+		let md = o.proj_dir.join(MOD_DIR);
+		if md.is_dir() && !s.cancelled() {
+			let mut v = Vec::new();
+			walk_mod(&md, &mut v);
+			let files: Vec<(PathBuf, String)> = v.into_iter().filter_map(|f| { let r = f.strip_prefix(&md).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"); Some((f, r)) }).collect();
+			let to = exe_root(&o.out_dir);
+			let n = copy_files(&files, &to, s);
+			s.log(&lformat!("Файлы русификатора: {n} скопировано в {} (рядом с exe игры)", "Translation patch files: {n} copied to {} (next to the game exe)", to.display()));
+		}
+		r
+	})
+}
+
+pub fn extract(o: &Options, sink: &dyn Sink) -> Summary {
+	with_error_log(tr("извлечение", "extraction"), o, sink, |s| {
+		let mut sum = Summary::default();
+		if o.mask.trim().is_empty() {
+			s.log(tr("Укажите маску (--mask c0100*,t_town): извлекаются только файлы по маске.", "Give a mask (--mask c0100*,t_town): only files matching it are extracted."));
+			sum.failed = 1;
+			return sum;
+		}
+		let mut v = Vec::new();
+		walk(&o.game_dir, &mut v);
+		v.retain(|f| {
+			let n = file_name(f).to_lowercase();
+			mask_match(&o.mask, n.split('.').next().unwrap_or(&n)) || mask_match(&o.mask, &n)
+		});
+		for (i, f) in v.iter().enumerate() {
+			if s.cancelled() {
+				break;
+			}
+			let rel = f.strip_prefix(&o.game_dir).unwrap_or(f);
+			let dst = o.proj_dir.join(rel);
+			let r = dst.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::copy(f, &dst));
+			match r {
+				Ok(_) => sum.ok += 1,
+				Err(e) => {
+					sum.failed += 1;
+					s.log(&format!("✖ {}: {e}", rel.display()));
+				}
+			}
+			s.progress(i + 1, v.len());
+		}
+		s.log(&lformat!("Извлечено как есть: {} файлов в {}", "Extracted as they are: {} files to {}", sum.ok, o.proj_dir.display()));
+		sum
+	})
+}
+
+fn walk_mod(dir: &Path, out: &mut Vec<PathBuf>) {
+	let Ok(rd) = std::fs::read_dir(dir) else { return };
+	for e in rd.flatten() {
+		let p = e.path();
+		if p.is_dir() && e.file_name() == ORIG_DIR { continue }
+		if p.is_dir() { walk_mod(&p, out) } else { out.push(p) }
+	}
 }

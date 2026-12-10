@@ -33,34 +33,74 @@ pub fn to_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
 	Ok(png)
 }
 
-fn decompile_old(data: &[u8]) -> Result<Decoded, String> {
-	let itp = std::panic::catch_unwind(|| cradle::itp::read(data))
-		.map_err(|_| tr("старый формат ITP (с палитрой) не читается: файл повреждён", "can't read the old ITP format (with a palette): the file is corrupted").to_string())?
-		.map_err(|e| lformat!("старый формат ITP (с палитрой) не читается: {e}", "can't read the old ITP format (with a palette): {e}"))?;
+fn paletted(mut itp: cradle::itp::Itp, shared: Option<&[image::Rgba<u8>]>) -> Result<RgbaImage, String> {
+	if let Some(p) = shared {
+		itp.palette = p.to_vec();
+	}
 	let colors = itp.palette.len();
 	if colors == 0 {
-		return Err(tr("старый формат ITP (с палитрой): палитра лежит в другом файле", "old ITP format (with a palette): the palette is in another file").into());
+		return Err(tr("палитра лежит в другом файле", "the palette is in another file").into());
 	}
 	if itp.image.pixels().any(|p| p.0[0] as usize >= colors) {
-		return Err(tr("старый формат ITP (с палитрой): номер цвета вне палитры", "old ITP format (with a palette): color index outside the palette").into());
+		return Err(tr("номер цвета вне палитры", "color index outside the palette").into());
 	}
-	let img = itp.to_rgba();
+	Ok(itp.to_rgba())
+}
+
+fn read_old(data: &[u8], shared: Option<&[image::Rgba<u8>]>) -> Result<Option<RgbaImage>, String> {
+	let r = std::panic::catch_unwind(|| -> Result<Option<RgbaImage>, String> {
+		let rgba = |w: usize, h: usize, px: Vec<u8>| RgbaImage::from_raw(w as u32, h as u32, px).ok_or_else(|| tr("неверный размер ITP", "wrong ITP size").to_string());
+		if data.starts_with(b"ITP\xFF") {
+			if let Some((w, h, _, px)) = read_bgra(data)? {
+				return Ok(Some(rgba(w, h, px)?));
+			}
+			if let Some(itp) = itp32::read_ccpi(data).map_err(|e| lformat!("не удалось прочитать ITP: {e}", "could not read the ITP: {e}"))? {
+				return Ok(Some(paletted(itp, shared)?));
+			}
+			return Ok(None);
+		}
+		if let Some((w, h, px)) = cradle::itp::read_rgba32(data).map_err(|e| lformat!("не удалось прочитать ITP: {e}", "could not read the ITP: {e}"))? {
+			return Ok(Some(rgba(w, h, px)?));
+		}
+		let itp = cradle::itp::read(data).map_err(|e| lformat!("не удалось прочитать ITP: {e}", "could not read the ITP: {e}"))?;
+		Ok(Some(paletted(itp, shared)?))
+	});
+	r.map_err(|_| tr("не удалось прочитать ITP: файл повреждён", "could not read the ITP: the file is damaged").to_string())?
+}
+
+fn decompile_old(img: RgbaImage) -> Result<Decoded, String> {
 	Ok(Decoded { png: to_png(&img)?, width: img.width() as usize, height: img.height() as usize, mips: 0, old: true })
 }
 
-/// Uncompressed ITP32 (BGRA, FALCOM3 compression): extra020–023, th_load. `None` means a regular BC7 ITP.
-fn read_bgra(data: &[u8]) -> Result<Option<(usize, usize, usize, Vec<u8>)>, String> {
+fn bgra_dds(img: &RgbaImage) -> Vec<u8> {
+	let (w, h) = (img.width(), img.height());
+	let mut d = b"DDS ".to_vec();
+	let mut u = |v: u32| d.extend(v.to_le_bytes());
+	for v in [124, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000, h, w, w * 4, 0, 1] {
+		u(v);
+	}
+	for _ in 0..11 {
+		u(0);
+	}
+	for v in [32, 0x4, u32::from_le_bytes(*b"DX10"), 0, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0] {
+		u(v);
+	}
+	for v in [87, 3, 0, 1, 0] {
+		u(v);
+	}
+	d.extend(img.as_raw().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
+	d
+}
+
+type Bgra = (usize, usize, usize, Vec<u8>);
+
+fn read_bgra(data: &[u8]) -> Result<Option<Bgra>, String> {
 	itp32::read_bgra(data).map_err(|e| lformat!("не удалось прочитать ITP: {e}", "could not read the ITP: {e}"))
 }
 
 pub fn decompile(data: &[u8]) -> Result<Decoded, String> {
-	if !data.starts_with(b"ITP\xFF") {
-		return decompile_old(data);
-	}
-	// unedited, the file stays as in the game; edited, it is written as ITP32 BC7 (same as the old format)
-	if let Some((w, h, mips, px)) = read_bgra(data)? {
-		let img = RgbaImage::from_raw(w as u32, h as u32, px).ok_or_else(|| tr("неверный размер ITP", "invalid ITP size").to_string())?;
-		return Ok(Decoded { png: to_png(&img)?, width: w, height: h, mips, old: true });
+	if let Some(img) = read_old(data, None)? {
+		return decompile_old(img);
 	}
 	let itp = itp32::read(data).map_err(|e| lformat!("не удалось прочитать ITP: {e}", "could not read the ITP: {e}"))?;
 	let img = itp.to_rgba(0);
@@ -73,27 +113,8 @@ pub fn decompile(data: &[u8]) -> Result<Decoded, String> {
 /// ITP -> DDS: те же блоки BC7 и mip-уровни под заголовком DDS (DX10, BC7_UNORM) — без перекодирования и потерь.
 /// В `Decoded` поле `png` здесь — байты .dds.
 pub fn to_dds(data: &[u8]) -> Result<Decoded, String> {
-	if !data.starts_with(b"ITP\xFF") {
-		return Err(tr("старый формат ITP (с палитрой) не поддерживается", "the old ITP format (with a palette) is not supported").into());
-	}
-	// uncompressed ITP: the DDS is uncompressed too (DX10, B8G8R8A8_UNORM), main level only
-	if let Some((w, h, _, px)) = read_bgra(data)? {
-		let mut d = b"DDS ".to_vec();
-		let mut u = |v: u32| d.extend(v.to_le_bytes());
-		for v in [124, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000, h as u32, w as u32, w as u32 * 4, 0, 1] {
-			u(v);
-		}
-		for _ in 0..11 {
-			u(0);
-		}
-		for v in [32, 0x4, u32::from_le_bytes(*b"DX10"), 0, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0] {
-			u(v);
-		}
-		for v in [87, 3, 0, 1, 0] {
-			u(v);
-		}
-		d.extend(px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
-		return Ok(Decoded { png: d, width: w, height: h, mips: 0, old: true });
+	if let Some(img) = read_old(data, None)? {
+		return Ok(Decoded { png: bgra_dds(&img), width: img.width() as usize, height: img.height() as usize, mips: 0, old: true });
 	}
 	let itp = itp32::read(data).map_err(|e| lformat!("не удалось прочитать ITP: {e}", "could not read the ITP: {e}"))?;
 	let n = itp.levels().max(1) as u32;
@@ -211,24 +232,11 @@ pub fn compile(png: &[u8], mips: usize, expect: Option<(usize, usize)>) -> Resul
 ///
 /// Кадр спрайта .itc в PNG. Палитра — своя или общая для всего файла.
 fn itc_frame(data: &[u8], shared: Option<&[image::Rgba<u8>]>) -> Result<RgbaImage, String> {
-	if data.starts_with(b"ITP\xFF") {
-		if let Some((w, h, _, px)) = read_bgra(data)? {
-			return RgbaImage::from_raw(w as u32, h as u32, px).ok_or_else(|| tr("неверный размер ITP", "invalid ITP size").to_string());
-		}
-		let itp = itp32::read(data).map_err(|e| lformat!("не удалось прочитать ITP: {e}", "could not read the ITP: {e}"))?;
-		return Ok(itp.to_rgba(0));
+	if let Some(img) = read_old(data, shared).map_err(|e| lformat!("кадр не читается: {e}", "can't read the frame: {e}"))? {
+		return Ok(img);
 	}
-	let mut itp = std::panic::catch_unwind(|| cradle::itp::read(data))
-		.map_err(|_| tr("кадр повреждён", "the frame is corrupted").to_string())?
-		.map_err(|e| lformat!("кадр не читается: {e}", "can't read the frame: {e}"))?;
-	if let Some(p) = shared {
-		itp.palette = p.to_vec();
-	}
-	let colors = itp.palette.len();
-	if colors == 0 || itp.image.pixels().any(|p| p.0[0] as usize >= colors) {
-		return Err(tr("номер цвета вне палитры", "color index outside the palette").into());
-	}
-	Ok(itp.to_rgba())
+	let itp = itp32::read(data).map_err(|e| lformat!("не удалось прочитать ITP: {e}", "could not read the ITP: {e}"))?;
+	Ok(itp.to_rgba(0))
 }
 
 /// .itc -> PNG of each frame in order.

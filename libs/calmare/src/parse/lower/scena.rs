@@ -84,9 +84,8 @@ fn parse_flat(p: &mut Parse) -> Code {
 					Parse::new(l, p.context).parse_with(|p| {
 						if test!(p, Token::Ident("default")) {
 							if let Ok(l) = parse_code_label(p) { default = Some(l); }
-						} else if let Ok(v) = u16::parse(p) {
-							if let Ok(l) = parse_code_label(p) { cases.push((v, l)); }
-						}
+						} else if let Ok(v) = u16::parse(p)
+							&& let Ok(l) = parse_code_label(p) { cases.push((v, l)); }
 					});
 				}
 				match default {

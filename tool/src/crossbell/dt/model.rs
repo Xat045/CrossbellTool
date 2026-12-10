@@ -46,6 +46,7 @@ impl<'a> Disc<'a> {
 	}
 
 	pub fn len(&self) -> usize { self.d.len() }
+	pub fn is_empty(&self) -> bool { self.d.is_empty() }
 
 	pub fn u8(&self, o: usize) -> Res<usize> {
 		self.d.get(o).map(|&v| v as usize).ok_or_else(|| lformat!("чтение за концом файла (0x{o:X})", "reading past the end of the file (0x{o:X})"))
@@ -204,8 +205,6 @@ impl<'a> Disc<'a> {
 			let (end, is_str) = match k {
 				Kind::Str => {
 					let end = o + d[o..].iter().position(|&b| b == 0).unwrap() + 1;
-					// A string with no zero byte before the next element (a typo in the game file:
-					// in the Japanese t_quest of Zero, "★途中経過08１行目" ends with 0x01) is kept as bytes
 					if end > next { (next, false) } else { (end, true) }
 				}
 				Kind::Data(n) => (o + n, false),

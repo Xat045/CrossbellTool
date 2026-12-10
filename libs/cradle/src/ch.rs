@@ -68,7 +68,7 @@ pub(crate) fn to8888(Rgba([r, g, b, a]): Rgba<u8>) -> u32 {
 
 pub fn read(mode: Mode, width: usize, ch: &[u8]) -> Result<RgbaImage, Error> {
 	let stride = width * mode.bytes_per();
-	ensure!(stride != 0 && ch.len() % stride == 0, "invalid width");
+	ensure!(stride != 0 && ch.len().is_multiple_of(stride), "invalid width");
 
 	let mut img = RgbaImage::new(width as u32, (ch.len() / stride) as u32);
 	let mut ch = Reader::new(ch);
